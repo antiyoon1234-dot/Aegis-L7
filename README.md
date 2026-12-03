@@ -1,124 +1,175 @@
 <div align="center">
   <img src="https://via.placeholder.com/150x150/20232a/61dafb?text=Aegis+L7" width="120" height="120" alt="Logo">
-  <h1>🛡️ Aegis-L7 Defense Plugin</h1>
-  <p><strong>완벽한 메모리 관리와 Thread-Safe 설계를 갖춘 마인크래프트 차세대 L7 봇넷/매크로 방어 플러그인</strong></p>
+  <h1>🛡️ Aegis-L7 Defense & Anti-Cheat Plugin</h1>
+  <p><strong>완벽한 메모리 관리와 Thread-Safe 설계를 갖춘 마인크래프트 올인원 L7 DDoS 방어 · 패킷 Anti-Xray · 종합 안티치트 플러그인</strong></p>
 
-[![Platform](https://img.shields.io/badge/Platform-Paper%201.20+-333333.svg?style=flat-square)](#)
+[![Platform](https://img.shields.io/badge/Platform-Paper%201.20.4+-333333.svg?style=flat-square)](#)
 [![Java](https://img.shields.io/badge/Java-17+-orange.svg?style=flat-square)](#)
+[![Modules](https://img.shields.io/badge/Defense%20Modules-35-2ea44f.svg?style=flat-square)](#)
 [![Redis](https://img.shields.io/badge/Sync-Redis-dc382d.svg?style=flat-square)](#)
+[![Discord](https://img.shields.io/badge/Alerts-Discord%20Webhook-5865F2.svg?style=flat-square)](#)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](#)
 
-Aegis-L7은 Paper 서버를 겨냥한 **지능형 L7 DDoS 공격, 대규모 봇넷(Botnet), 그리고 악성 크래시 클라이언트(NBT 폭탄, 패킷 스팸)**를 완벽하게 차단하기 위해 개발된 보안 플러그인입니다.
+Aegis-L7은 Paper 서버를 겨냥한 **지능형 L7 DDoS 공격, 대규모 봇넷(Botnet), 익스플로잇 크래셔(NBT 폭탄/패킷 스팸), 엑스레이(X-Ray/ESP), 그리고 16종의 이동·전투·블록·행동 핵(Cheat)**을 단일 플러그인에서 통합 차단합니다.
 
-메모리 누수 없는 가상 맵 캡챠, AI 채팅 필터링, 그리고 움직임 휴리스틱 분석 기능을 제공하며, 완벽한 스레드 안전성(Thread-Safe)**을 보장합니다.
+`WeakReference`/`UUID` 기반 GC 안전 구조와 `BlockPosKey`/`SafePosition` 설계로 `CraftPlayer`·`CraftWorld` 메모리 누수를 원천 차단하며, 총 **35개 방어 모듈**을 인게임 페이지네이션 GUI와 명령어로 실시간 제어할 수 있습니다.
 
-## 플러그인은 개발 단계에 있습니다. 미확인된 오류가 있기때문에 확인 후 픽스 중입니다. 개발진이 발견하지 못한 버그는 이슈로 넘겨주세요.
 </div>
 
 ---
 
 ## 📑 목차 (Table of Contents)
-1. [설치 및 요구사항](#-설치-및-요구사항)
-2. [프록시 서버 주의사항 (중요)](#-프록시bungeecord--velocity-서버-사용-시-주의사항)
-3. [핵심 기능 및 전체 모듈 설명](#-핵심-기능-및-전체-모듈-설명)
-4. [자주 묻는 질문 / 트러블슈팅](#-자주-묻는-질문-faq--트러블슈팅)
-5. [명령어 및 권한](#-명령어-및-권한)
+1. [설치 및 요구사항](#-설치-및-요구사항-installation)
+2. [프록시 서버 주의사항 (필독)](#-필독-프록시bungeecord--velocity-서버-사용-시-주의사항)
+3. [핵심 기능 및 전체 35개 모듈](#-핵심-기능-및-전체-35개-모듈)
+4. [종합 안티치트 & VL 처벌 시스템](#-종합-안티치트-16종--vl-처벌-시스템)
+5. [Discord Webhook & 위반 로그](#-discord-webhook-알림--위반-로그-기록)
+6. [명령어 및 권한](#-명령어-및-권한-commands--permissions)
+7. [자주 묻는 질문 / 트러블슈팅](#-자주-묻는-질문-faq--트러블슈팅)
 
 ---
 
 ## 📦 설치 및 요구사항 (Installation)
 
-1. **Java 17 이상**, **Paper 1.20.x 이상**의 서버가 필요합니다.
-2. GitHub **[Releases]** 탭에서 가장 최신 버전의 Aegis-L7 (Latest Build).jar 파일을 다운로드합니다.
-3. 서버의 plugins/ 폴더에 .jar 파일을 넣고 서버를 구동합니다.
-4. plugins/L7DefensePlugin/config.yml 파일이 자동 생성되면 설정을 확인합니다.
-5. (선택) Redis 동기화를 사용하려면 config.yml의 endgame-features.redis-sync 섹션에 호스트 정보를 입력하고 /l7def reload를 입력하세요.
+1. **Java 17 이상**, **Paper 1.20.4 이상** 서버가 필요합니다.
+2. `build/libs/L7DefensePlugin-1.0.0.jar` (또는 GitHub Releases 최신 빌드)를 서버의 `plugins/` 폴더에 넣고 서버를 구동합니다.
+3. `plugins/L7DefensePlugin/config.yml`이 자동 생성되면 서버 환경에 맞게 설정을 조정합니다.
+4. (선택) **Discord 실시간 알림**: `config.yml`의 `discord-webhook` 섹션에 웹후크 URL을 입력하고 `/l7def reload` 후 `/l7def discord test`로 확인하세요.
+5. (선택) **Redis 멀티서버 동기화**: `config.yml`의 `endgame-features.redis-sync`에 Redis 접속 정보를 입력하고 `/l7def reload`를 실행하세요.
+
+> **소스 빌드 및 테스트**
+> ```bash
+> ./gradlew test jar
+> ```
 
 ---
 
 ## ⚠️ [필독] 프록시(BungeeCord / Velocity) 서버 사용 시 주의사항
 
-**프록시 서버나 TCPShield 같은 디도스 방어망을 사용하는 메인 서버**의 경우, 플레이어의 '서버 새로고침(Ping)' 패킷이 백엔드(야생) 서버에 도달하지 않습니다.
-따라서 아래 기능이 켜져 있으면 **정상적인 유저도 봇으로 오해받아 영구 차단(Ping 기록 없음 등)** 될 수 있습니다!
+**프록시 서버나 TCPShield 같은 DDoS 방어망 뒤의 백엔드 서버**에서는 플레이어의 서버 목록 핑(SLP)이 백엔드 서버로 전달되지 않습니다. 따라서 아래 모듈이 활성화되어 있으면 정상 유저가 오탐될 수 있습니다.
 
-**해결 방법 (config.yml 수정):**
-\\\yaml
-# 아래 3가지 모듈은 반드시 false로 설정하세요! (v1.0.0 부터 기본값 false 적용 완료)
-ping-before-join:
-  enabled: false    # Ping 기록 없음 에러 방지
+```yaml
+# 프록시 백엔드 환경 권장 설정 (기본값 false 적용)
+dynamic-modules:
+  ping:
+    enabled: false
+  vpn:
+    enabled: false
 
-anti-vpn:
-  enabled: false    # 제한된 국가/데이터센터 차단 에러 방지
-
-hostname-validation:
-  block-numeric-ip: false  # 프록시 IP 다이렉트 접속 차단 방지
-\\\
+advanced-heuristics:
+  hostname-validation:
+    block-numeric-ip: false
+```
 
 ---
 
-## 🚀 핵심 기능 및 전체 모듈 설명
+## 🚀 핵심 기능 및 전체 35개 모듈
 
-Aegis-L7은 총 5가지의 방어 계층(Layer)으로 구성되어 서버를 철통같이 보호합니다.
+Aegis-L7은 총 **6개의 방어 계층(Layer)**으로 구성되어 있습니다.
 
-### 🌐 1. 네트워크 및 접속 필터 (Network & Connection)
-봇넷이 서버 인게임에 진입하기 전에 네트워크 단에서 1차적으로 차단합니다.
-* **접속률 제한 (Connection Rate Limit):** 단시간 내에 비정상적으로 쏟아지는 IP 연결을 차단합니다.
-* **Ping-Before-Join:** 클라이언트가 서버 리스트 핑(SLP)을 거치지 않고 강제로 다이렉트 접속을 시도하는 스크립트 봇을 차단합니다.
-* **재접속 검증 (Rejoin Verification):** 봇넷 공격 특유의 동시 다발적 접속을 막기 위해, 첫 접속 시 킥(Kick) 처리 후 무작위 시간(3~15초) 대기 후 재접속하도록 유도합니다.
-* **GeoIP & Anti-VPN:** 프록시나 VPN을 통한 접속을 차단하며, 특정 국가(예: 한국) 외의 접속을 공격 상황에서만 유동적으로 차단할 수 있습니다.
-* **호스트네임 검증 (Hostname Validation):** 도메인이 아닌 IP:Port 숫자로 직접 치고 들어오는 포트 스캐너 및 무작위 봇넷 접속을 차단합니다.
+### 🌐 1. 네트워크 및 접속 전 방어 (Pre-Login & Network)
+* **접속률 제한 (Rate Limit) & 공격 모드 자동 감지**: 단시간 내 과도한 접속 IP를 자동 차단하고, 임계치 초과 시 공격 방어 모드를 활성화합니다. (리로드 시에도 활성 IP 차단 목록 보존)
+* **Ping Flood 역공격 (`slp_crasher`)**: 핑 플러드 봇을 네트워크 단에서 차단합니다.
+* **Ping-Before-Join (`ping`) & 재접속 검증**: 핑 기록이 없는 봇 접속을 검증하며, 재접속 지연 검증(Soft Captcha)을 지원합니다.
+* **봇 닉네임 엔트로피 (`entropy`) & 베드락 스푸핑 (`geyser_block`)**: 무작위 생성 닉네임과 비인가 Geyser/Floodgate 우회 접속을 식별합니다.
+* **GeoIP & Anti-VPN (`vpn`)**: VPN/프록시/데이터센터 IP를 차단하고, 공격 상황에서만 허용 국가 외 해외 IP를 독립적으로 락다운할 수 있습니다.
+* **OS 방화벽 연동 (`FirewallManager`) & Redis 동기화 (`RedisManager`)**: Linux `iptables`/`ufw` 커널 드롭 및 Redis Pub/Sub 클러스터 실시간 밴 동기화를 지원합니다.
 
 ### 🖼️ 2. 차세대 스마트 캡챠 (Smart Captchas)
-뚫기 쉬운 기존 캡챠와 달리, 클라이언트 렌더링을 요구하여 콘솔 기반 봇을 무력화합니다.
-* **Virtual Map OCR 캡챠 (Zero Leak):** 맵 캡챠 생성 시 발생하는 버킷의 영구적인 Map ID 메모리 누수를 완벽히 해결했습니다. 단 1개의 가상 뷰(MapView)만 캐싱하고, 유저별로 픽셀을 개별 렌더링합니다.
-* **3D Entity 타격 캡챠:** 플레이어 시야 앞에 초록색 아머스탠드를 스폰시켜 정확히 에임하고 좌클릭하게 만듭니다. 타임아웃 및 엔티티 잔존 메모리 누수 방어 로직이 적용되어 있습니다.
-* **GUI 인벤토리 캡챠:** 인벤토리 클릭 이벤트 조작(Ghost Item)을 방지하는 안전한 GUI 캡챠입니다.
-* **서버 리소스팩 검증:** 인게임에 들어오기 전 가벼운 투명 리소스팩을 수락(Accept)해야만 통과시킵니다.
+* **GUI 인벤토리 캡챠 (`gui_captcha`)**: 인벤토리 클릭 검증 (Ghost Item 방지).
+* **3D 엔티티 타격 캡챠 (`entity_captcha`)**: `setVisibleByDefault(false)`로 본인에게만 보이는 아머스탠드 타격 검증 (O(1) UUID 보호, 타인 노출 차단).
+* **지도 OCR 캡챠 (`map_captcha`)**: MapView 풀 재사용 및 메인 스레드 `saveConfig()` 랙 제거, 사망 시 아이템 복사(Dupe) 방지.
+* **리소스팩 해시 캡챠 (`rp_captcha`)**: 경량 검증 팩 적용 여부 확인 (네트워크 다운로드 실패/타임아웃 시 영구 IP 차단 없이 재시도 유도).
 
-### 🧠 3. AI 및 행동 휴리스틱 (AI & Heuristics)
-진짜 플레이어와 기계(Bot)의 움직임 패턴과 행동을 수학적으로 분석합니다.
-* **AI 채팅 필터 (Levenshtein & RTL Block):** 
-  * 머신러닝의 문자열 편집 거리 알고리즘을 사용해 교묘하게 문자를 바꾼 도배를 차단합니다.
-  * \u202E 등 클라이언트 채팅 렌더링을 터뜨리는 RTL 특수문자 익스플로잇을 원천 차단합니다.
-* **기계적 시점 이동 감지 (Snap Aim Heuristic):** 1틱 만에 180도를 회전하거나 Pitch(위아래 각도)가 소수점 없이 0.0, 90.0으로 완벽히 고정되는 Baritone/봇넷의 움직임을 적발합니다.
-* **오토마우스 및 킬아우라 감지 (Honeypot):** 
-  * 초당 클릭수(CPS)의 표준편차를 분석하여 인간이 낼 수 없는 완벽한 주기의 매크로를 차단합니다.
+### 🧠 3. AI · 휴리스틱 · 익스플로잇 방어 (Post-Login & Exploit)
+* **AI 채팅 필터 (`chat_ai`)**: Levenshtein 편집 거리 유사도 기반 개인/글로벌 봇넷 도배 차단 및 RTL/Bidi 특수문자 클라이언트 크래시 방어.
+* **NBT 폭탄 & Tab-Complete 방어 (`exploit`)**: 책/표지판 대용량 NBT, 탭 자동완성 플러드, 초대용량 커스텀 페이로드 차단.
+* **조명 연산 크래셔 (`light_crasher`) & 패킷 스팸 (`spam`)**: 고속 광원 블록 조작 및 인벤토리/상호작용 패킷 폭주 차단.
+* **클라이언트 모드/브랜드 검증 (`map_stealer`, `brand`)**: WorldDownloader(WDL) 맵 유출 채널 및 비정상 Client Brand 페이로드 차단.
+* **투명 허니팟 (`honeypot`) & 매크로 주파수 분석 (`macro_check`) & 시점 휴리스틱 (`movement`)**: 대상 전용 숨김 킬아우라 허니팟, 오토클리커 표준편차/CPS 분석, Baritone 스냅 에임 감지.
 
-### ⚔️ 4. 제로데이 익스플로잇 및 크래셔 방어 (Exploit Crashers)
-* **NBT 메모리 폭탄 방어:** 책(Book), 표지판(Sign)에 수만 글자의 NBT 데이터를 밀어넣어 서버 RAM을 터뜨리는 공격을 차단합니다.
-* **조명 연산 크래셔 (Light Crasher):** 횃불, 발광석 등 조명 업데이트를 유발하는 블록을 Nuker로 초당 수백 번 부수어 서버 스레드 락(Lock)을 유발하는 행위를 차단합니다.
-* **클라이언트 모드 스푸핑 방어:** WDL(World Downloader) 등 서버 맵을 무단 유출하는 모드의 통신 채널을 감지하여 밴합니다.
-* **Ping Flood 역공격 최적화 (SLP Crasher):** 핑 폭발 공격을 하는 봇에게 기형적인 OOM 유발 페이로드를 반사합니다.
-
-### 🔗 5. 중앙 동기화 및 관리 (Sync & Admin)
-* **Redis Pub/Sub 클러스터링:** 차단된 악성 IP를 Redis 채널을 통해 연결된 모든 BungeeCord 및 하위 서버에 0.1초 만에 실시간으로 전파합니다.
-* **실시간 Admin GUI:** 인게임에서 /l7def gui를 통해 모듈의 상태를 확인하고 원클릭으로 켜고 끌 수 있습니다.
+### 💎 4. 패킷 난수화 & 허니팟 Anti-Xray (`anti_xray`)
+* **Paper Engine-Mode 2 자동 설정**: `/l7def xray engine2`로 `config/paper-world-defaults.yml` 패킷 난수화를 자동 적용합니다.
+* **실시간 패킷 마스킹 & 가짜 광석 허니팟**: 벽 속에 밀폐된 희귀 광석을 암석으로 위장하고, 가짜 다이아몬드/고대 잔해 허니팟 패킷을 자동/수동(`/l7def xray decoy`) 주입하여 ESP/텍스처팩 유저를 즉시 적발합니다.
+* **런타임 원상복구 & 월드 누수 방지**: `anti_xray`를 OFF로 전환하면 마스킹된 모든 블록과 허니팟을 즉시 복원하며, `BlockPosKey` 기반으로 월드 언로드 시 메모리 누수를 방지합니다.
 
 ---
 
-## 🚨 자주 묻는 질문 (FAQ) / 트러블슈팅
+## 🛡️ 종합 안티치트 (16종) & VL 처벌 시스템
 
-**Q. 접속 시 "Ping 기록 없음" 이라는 사유로 차단당해요!**
-A. config.yml에서 ping-before-join 기능을 alse로 끄고 서버를 리로드하세요. 프록시 서버 환경에서는 필수입니다.
+핵 감지 시 **즉시 행동 차단(위치 복귀 / 타격 취소 / 채굴·설치 취소 / 낙하 데미지 강제 적용)**과 동시에 모듈별 **위반 점수(VL)**를 독립 감쇠(기본 60초) 방식으로 누적합니다. VL이 임계치에 도달하면 각 모듈에 설정된 처벌 수위(`NOTIFY` / `KICK` / `BAN`)가 발동합니다.
 
-**Q. 캡챠 인증을 못해서 강퇴당했는데, 다시 접속하면 바로 밴을 당합니다.**
-A. 내부 블랙리스트(메모리 캐시)에 등록되었기 때문입니다. 서버를 재부팅하거나 일정 시간(기본 10분)이 지나면 차단이 해제됩니다. (OP 또는 화이트리스트 유저는 예외 처리되어 있습니다.)
+> **오탐 안전 기본값**: 모든 안티치트 모듈의 기본 처벌은 `NOTIFY`(행동만 즉시 차단하고 관리자 경고 및 로그 기록)로 설정되어 있습니다. 실서버 확인 후 `/l7def gui` 또는 `/l7def penalty`로 원하는 모듈만 `KICK`/`BAN`으로 상향하세요.
 
-**Q. 리소스팩 캡챠를 켰더니 유저들이 타임아웃으로 튕겨요.**
-A. 클라이언트 설정에서 "서버 리소스팩 사용: 켜기"로 되어 있는지 확인하세요. 플러그인은 아주 가벼운 투명(Empty) 리소스팩(1KB 이하)을 강제 다운로드 시켜서 패킷 통신이 가능한 '진짜 클라이언트'인지 검증합니다.
+| 분류 | 모듈 ID | 차단 대상 및 동작 |
+|---|---|---|
+| **이동 (Movement)** | `anti_fly` | 공중 상승(Fly/AirJump) · 중력 무시 체공(Hover/Glide) 감지 → 안전 지면 복귀 (겉날개·점프강화·부유·넉백 유예 반영, 독/기아 우회 차단) |
+| **이동 (Movement)** | `anti_speed` | 수평 이동 속도 초과(Speed/BHop) 감지 → 위치 복귀 (신속·얼음·영혼가속·물갈퀴·돌고래·천장·지연 자동 보정) |
+| **이동 (Movement)** | `anti_nofall` | 낙하 거리 스푸핑(NoFall) 감지 → 가벼운 착지 인챈트 반영 후 실제 낙하 데미지 적용 |
+| **이동 (Movement)** | `anti_jesus` | 물/용암 위 수상 보행(Jesus/WaterWalk) 감지 → 위치 복귀 (차가운 걸음·수련잎·Waterlogged 예외) |
+| **이동 (Movement)** | `anti_timer` | 클라이언트 틱 가속(Timer, 이동 패킷 빈도 초과) 감지 → 이동 차단 |
+| **이동 (Movement)** | `anti_phase` | 고체 벽 관통(Phase/NoClip) 감지 → 이전 위치 복귀 |
+| **이동 (Movement)** | `anti_step` | 단일 틱 비정상 상승(Step/HighJump) 감지 → 안전 위치 복귀 |
+| **이동 (Movement)** | `anti_elytra` | 폭죽 없는 겉날개 과속/지속 상승(ElytraFly) 감지 → 이동 차단 |
+| **전투 (Combat)** | `anti_reach` | 핑 보정 포함 히트박스 최단 거리 초과(Reach) 감지 → 타격 취소 |
+| **전투 (Combat)** | `anti_killaura` | 시야각(FOV) 이탈 타격 · 5포인트 벽 너머 타격(WallHit) · 다중 동시 타격(MultiAura) 감지 → 타격 취소 |
+| **전투 (Combat)** | `anti_criticals` | 지면 밀착 미세 낙하 패킷(Packet Criticals) 감지 → 타격 취소 (저천장·카펫·반블록 예외) |
+| **전투 (Combat)** | `anti_velocity` | 넉백 무시(Anti-KB/Velocity) 감지 (벽 막힘·물·거미줄·사다리 예외) |
+| **블록 (Block)** | `anti_fastbreak` | 바닐라 최소 채굴 시간 위반(FastBreak) · 장거리 파괴 · 초당 대량 파괴(Nuker) 감지 → 채굴 취소 (효율·성급함·전달체 힘·특수 도구 반영) |
+| **블록 (Block)** | `anti_scaffold` | 발밑 미주시 설치(Silent Scaffold) · 비은신 질주 브릿징 · 공중 설치(AirPlace) 감지 → 설치 취소 |
+| **행동 (Action)** | `anti_fastuse` | 비정상 빠른 음식 섭취(FastEat) · 풀차징 단축/연사 활(FastBow) 감지 → 사용/발사 취소 |
+| **행동 (Action)** | `anti_invmove` | 상자/인벤토리를 연 채 이동 또는 질주 중 인벤토리 클릭(InvMove) 감지 → 이동 복귀/창 닫기/클릭 취소 |
+
+---
+
+## 🔔 Discord Webhook 알림 & 위반 로그 기록
+
+* **Discord Webhook (`DiscordWebhookManager`)**: 핵 적발, 프리로그인 차단, L7 공격 방어 모드 활성화 시 처벌 수위별 색상 Embed를 비동기로 전송합니다. (`config.yml` → `discord-webhook`)
+* **위반 로그 영구 저장 (`ViolationLogManager`)**: 모든 위반 기록을 `plugins/L7DefensePlugin/logs/violations.jsonl`에 비동기 JSONL 형식으로 저장(5MB 자동 로테이션, 메모리 최근 500건 캐시)하며, 인게임에서 `/l7def logs`로 즉시 조회할 수 있습니다.
+* **페이지네이션 Admin GUI (`AdminGuiManager`)**: 35개 전체 모듈을 54슬롯 GUI에서 페이지당 27개씩 탐색하며 좌클릭(ON/OFF), 우클릭(`BAN`/`KICK`/`NOTIFY` 순환)으로 실시간 관리합니다.
 
 ---
 
 ## 📜 명령어 및 권한 (Commands & Permissions)
 
-| 명령어 | 권한 (Permission) | 설명 |
-|---|---|---|
-| /l7def gui | l7defense.admin | 방어 모듈 관리 및 실시간 통계 창 열기 |
-| /l7def reload | l7defense.admin | config.yml 설정을 메모리 누수 없이 실시간 핫 리로드 |
-| /l7def test <모듈> | l7defense.admin | 봇 방어 모듈 정상 작동 시뮬레이션 및 테스트 |
+| 명령어 | 설명 |
+|---|---|
+| `/l7def` 또는 `/l7def gui` | 35개 방어 모듈 페이지네이션 관리 GUI 열기 |
+| `/l7def status` | 현재 차단 IP 수, 누적 방어 횟수, 공격 방어 모드 상태 확인 |
+| `/l7def modules` | 전체 35개 모듈의 ON/OFF 상태 및 처벌 수위 목록 출력 |
+| `/l7def toggle <모듈>` | 특정 방어 모듈 실시간 ON/OFF 전환 |
+| `/l7def penalty <모듈> <BAN\|KICK\|NOTIFY>` | 특정 방어 모듈의 처벌 수위 변경 |
+| `/l7def vl [플레이어]` | 플레이어의 현재 안티치트 모듈별 위반 점수(VL) 조회 |
+| `/l7def vl reset <플레이어>` | 플레이어의 누적 위반 점수(VL) 및 처벌 쿨다운 초기화 |
+| `/l7def logs [플레이어] [개수]` | 최근 위반 로그 인게임 조회 (기본 10건, 최대 100건) |
+| `/l7def discord [test]` | Discord Webhook 상태 확인 및 테스트 Embed 전송 |
+| `/l7def xray <engine2\|decoy\|clear\|status>` | Paper Engine-Mode 2 적용 및 가짜 광석 허니팟 테스트/관리 |
+| `/l7def alert [global]` | 개인 또는 전역 보안 경고 알림 수신 토글 |
+| `/l7def unban <IP>` | 차단된 IP 블랙리스트 및 관련 검증 캐시 즉시 해제 |
+| `/l7def test <모듈>` | 방어 모듈 및 캡챠 동작 시뮬레이션 테스트 |
+| `/l7def reload` | `config.yml` 설정 유효성 검증 및 활성 차단 보존 핫 리로드 |
 
-*(OP 또는 l7defense.admin 권한 소지자는 모든 봇 방어 및 캡챠 검사를 자동으로 바이패스합니다.)*
+### 권한 (Permissions)
+| 권한 노드 | 기본값 | 설명 |
+|---|---|---|
+| `l7defense.admin` | `op` | `/l7def` 모든 관리 명령어 실행 및 전체 방어 검사 예외 |
+| `l7defense.bypass.anticheat` | `op` | 종합 안티치트 16종 및 허니팟 검사 예외 |
+| `l7defense.alerts` | - | 인게임 실시간 보안 경고 알림 수신 |
 
 ---
+
+## 🚨 자주 묻는 질문 (FAQ) / 트러블슈팅
+
+**Q. 접속 시 "Ping 기록 없음" 사유로 차단됩니다.**  
+A. 프록시(BungeeCord/Velocity) 또는 TCPShield 환경에서는 `/l7def toggle ping` 또는 `config.yml`에서 `dynamic-modules.ping.enabled: false`로 설정하세요.
+
+**Q. 안티치트가 커스텀 아이템/능력 플러그인에서 오탐합니다.**  
+A. 모든 안티치트 모듈은 기본 처벌이 `NOTIFY`이므로 정상 유저가 강퇴되지 않습니다. 특정 모듈이 서버 특성과 충돌하면 `/l7def gui`에서 해당 모듈만 끄거나 `config.yml`의 `anti-cheat` 임계치를 조정한 뒤 `/l7def reload` 하세요.
+
+**Q. 리소스팩 캡챠 다운로드에 실패하면 바로 밴당하나요?**  
+A. 아니요. 다운로드 실패·타임아웃 등 네트워크 오류는 영구 IP 차단(`BAN`)되지 않으며, 재접속 재시도 유도로 안전하게 처리됩니다.
+
+---
+
 ## 📄 라이선스 (License)
 이 프로젝트는 [MIT License](LICENSE)에 따라 배포됩니다. 자유롭게 포크하고 서버 방어에 기여해 주세요!
