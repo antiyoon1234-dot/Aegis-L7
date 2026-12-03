@@ -236,4 +236,52 @@ class AuditFixesRegressionTest {
             px.close();
         }
     }
+
+    @Test
+    void moduleConfigPersistsToRuntimeStateWithoutTouchingConfigYml(@TempDir Path tempDir) throws Exception {
+        var plugin = mock(org.bukkit.plugin.Plugin.class);
+        var baseConfig = new org.bukkit.configuration.file.YamlConfiguration();
+        when(plugin.getConfig()).thenReturn(baseConfig);
+        when(plugin.getDataFolder()).thenReturn(tempDir.toFile());
+        when(plugin.isEnabled()).thenReturn(false); // force sync flush in unit test
+        when(plugin.getLogger()).thenReturn(Logger.getAnonymousLogger());
+
+        Path stateFile = tempDir.resolve("runtime-state.yml");
+        var toggleEvents = new java.util.ArrayList<String>();
+
+        try (var manager = new com.l7defense.module.ModuleConfigManager(plugin, stateFile)) {
+            assertFalse(manager.isEnabled(DefenseModule.PING));
+            assertTrue(manager.isEnabled(DefenseModule.ANTI_FLY));
+
+            manager.setToggleListener((mod, en) -> toggleEvents.add(mod.getId() + "=" + en));
+            manager.setEnabled(DefenseModule.PING, true);
+            manager.setPenalty(DefenseModule.ANTI_FLY, PenaltyAction.KICK);
+        }
+
+        verify(plugin, never()).saveConfig();
+        assertTrue(Files.exists(stateFile), "runtime-state.yml must be created");
+        assertEquals(List.of("ping=true"), toggleEvents);
+
+        // Reload in a fresh ModuleConfigManager instance — overrides from runtime-state.yml must win
+        try (var reloaded = new com.l7defense.module.ModuleConfigManager(plugin, stateFile)) {
+            assertTrue(reloaded.isEnabled(DefenseModule.PING));
+            assertEquals(PenaltyAction.KICK, reloaded.getPenalty(DefenseModule.ANTI_FLY));
+        }
+    }
+
+    @Test
+    void l7ConfigValidatesRangesAndRejectsInvalidValues() {
+        var valid = new org.bukkit.configuration.file.YamlConfiguration();
+        L7Config loaded = L7Config.load(valid);
+        assertEquals(20, loaded.maxConnections());
+        assertEquals(6379, loaded.redisPort());
+
+        var badPort = new org.bukkit.configuration.file.YamlConfiguration();
+        badPort.set("endgame-features.redis-sync.port", 70000);
+        assertThrows(IllegalArgumentException.class, () -> L7Config.validate(badPort));
+
+        var badTol = new org.bukkit.configuration.file.YamlConfiguration();
+        badTol.set("anti-cheat.block.fast-break-tolerance", 1.5);
+        assertThrows(IllegalArgumentException.class, () -> L7Config.validate(badTol));
+    }
 }

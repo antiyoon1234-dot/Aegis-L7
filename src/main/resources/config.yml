@@ -24,18 +24,16 @@ attack-detection:
   evaluation-interval-seconds: 30
   window-seconds: 60
 
-# 봇 닉네임 필터
+# 봇 닉네임 필터 (ON/OFF는 하단 dynamic-modules.entropy에서 제어)
 bot-filter:
-  enabled: false
   suspicious-threshold: 3
 
 # ─── v1.3 고급 휴리스틱 및 방어 기능 ───
 
 advanced-heuristics:
-  # 1. 핑 사전 검증 (Ping-before-Join)
+  # 1. 핑 사전 검증 (Ping-before-Join — ON/OFF는 dynamic-modules.ping에서 제어)
   # 진짜 플레이어는 서버 목록에서 핑을 보낸 뒤 접속합니다. 핑 기록이 없으면 소프트 캡챠로 보냅니다.
   ping-before-join:
-    enabled: false
     # true: 공격 중일 때만 검사, false: 항상 검사
     only-under-attack: true
 
@@ -56,9 +54,8 @@ advanced-heuristics:
     # allowed-domains: ["play.myserver.com"]
     allowed-domains: []
 
-# 4. VPN / 프록시 / 데이터센터 차단 (v1.4 GeoIP 연동)
+# 4. VPN / 프록시 / 데이터센터 차단 (ON/OFF는 dynamic-modules.vpn에서 제어)
 anti-vpn:
-  enabled: false
   only-under-attack: true
 
 # 5. 국가 기반 화이트리스트 락다운 (v1.4 GeoIP)
@@ -68,11 +65,10 @@ geoip:
   # 허용할 국가 코드 (예: KR, US, JP)
   allowed-countries: ["KR"]
 
-# 6. 인게임 패킷 플러드 방어 (v1.4 Server Crusher 방어)
+# 6. 인게임 패킷 플러드 방어 (ON/OFF는 dynamic-modules.spam에서 제어)
 # 캡챠를 뚫고 들어와 인벤토리나 아이템 상호작용 패킷을 초당 수백 번 보내 서버 틱을 깎는 크러셔 방어
 post-login:
   packet-spam-filter:
-    enabled: false
     # 1초에 발생할 수 있는 최대 상호작용 횟수
     max-actions-per-sec: 40
 
@@ -86,15 +82,8 @@ firewall:
   command-unblock: "sudo iptables -D INPUT -s {ip} -j DROP"
 
 # 8. 대형 네트워크 전용 방어 모듈 (v1.5 Endgame)
+# (brand / movement 모듈 ON/OFF는 하단 dynamic-modules에서 제어)
 endgame-features:
-  # 클라이언트 핑거프린팅: 접속 후 minecraft:brand 패킷이 너무 빨리 오면(봇 스크립트) 킥
-  brand-fingerprinting:
-    enabled: false
-  
-  # 행동 분석: 기계적인 완벽한 직선/스냅 에임 뷰 꺾기 차단 (Baritone 등)
-  movement-heuristics:
-    enabled: false
-
   # Redis 글로벌 밴 동기화 (BungeeCord 등 멀티 서버 환경용)
   redis-sync:
     enabled: false

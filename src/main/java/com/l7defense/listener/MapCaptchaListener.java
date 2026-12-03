@@ -92,26 +92,25 @@ public final class MapCaptchaListener implements Listener, AutoCloseable {
         player.getInventory().setItem(0, item);
         try { player.sendMap(map); } catch (Throwable ignored) {}
         player.sendMessage(Component.text("[L7] 캡챠: 손에 든 지도를 보고 코드를 채팅에 입력하세요. (30초)", NamedTextColor.RED));
-        tasks.later(player, "timeout", 600L, () -> {
+        tasks.later(id, "timeout", 600L, target -> {
             if (activeCaptchas.get(id) != challenge) return;
-            cleanup(player);
-            // 강제 밴 처리: 전역 설정 변경 없이 현재 모듈 처벌 정책을 사용합니다.
-            securityManager.handleViolation(player, DefenseModule.MAP_CAPTCHA, "캡챠 30초 타임아웃 미인증");
-            plugin.getLogger().warning("[L7 Defense] " + player.getName() + " 캡챠 30초 미인증 처리됨.");
+            cleanup(target);
+            securityManager.handleViolation(target, DefenseModule.MAP_CAPTCHA, "캡챠 30초 타임아웃 미인증");
+            plugin.getLogger().warning("[L7 Defense] " + target.getName() + " 캡챠 30초 미인증 처리됨.");
             if (securityManager.getModuleManager() != null && securityManager.getModuleManager().getPenalty(DefenseModule.MAP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
-                securityManager.passMapCaptcha(player);
-            } else if (player.isOnline()) {
-                tasks.later(player, "retry", 20L, () -> {
-                    if (player.isOnline()) triggerMapCaptcha(player);
-                });
+                securityManager.passMapCaptcha(target);
+            } else if (target.isOnline()) {
+                tasks.later(id, "retry", 20L, this::triggerMapCaptcha);
             }
-        }); // 30초 후 확인
+        });
     }
 
     @EventHandler(priority = EventPriority.HIGH)
     public void onPlayerJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
-        if (securityManager.needsMapCaptcha(player.getUniqueId())) tasks.later(player, "open", 20L, () -> triggerMapCaptcha(player));
+        if (securityManager.needsMapCaptcha(player.getUniqueId())) {
+            tasks.later(player.getUniqueId(), "open", 20L, this::triggerMapCaptcha);
+        }
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
@@ -186,9 +185,12 @@ public final class MapCaptchaListener implements Listener, AutoCloseable {
             cleanup(e.getEntity(), true);
         }
     }
-    @EventHandler public void onQuit(PlayerQuitEvent e) { cleanup(e.getPlayer()); }
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onQuit(PlayerQuitEvent e) { cleanup(e.getPlayer()); }
     @EventHandler public void onRespawn(PlayerRespawnEvent e) {
-        if (securityManager.needsMapCaptcha(e.getPlayer().getUniqueId())) tasks.later(e.getPlayer(), "open", 20L, () -> triggerMapCaptcha(e.getPlayer()));
+        if (securityManager.needsMapCaptcha(e.getPlayer().getUniqueId())) {
+            tasks.later(e.getPlayer().getUniqueId(), "open", 20L, this::triggerMapCaptcha);
+        }
     }
     @Override public void close() {
         tasks.close();

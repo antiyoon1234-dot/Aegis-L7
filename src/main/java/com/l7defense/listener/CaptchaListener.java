@@ -49,36 +49,31 @@ public final class CaptchaListener implements Listener, AutoCloseable {
 
         // SecurityManager에서 이 IP/유저가 GUI 캡챠 대상인지 확인
         if (securityManager.needsGuiCaptcha(player.getUniqueId())) {
-            // 약간의 딜레이 후 GUI 오픈 (로딩 시간 확보)
-            tasks.later(player, "open", 20L, () -> openCaptcha(player));
-
-            // 15초 내 미해결 시 강퇴 스케줄러
-
+            tasks.later(player.getUniqueId(), "open", 20L, this::openCaptcha);
         }
     }
 
     public void openCaptcha(Player player) {
         if (closed || !player.isOnline() || !securityManager.needsGuiCaptcha(player.getUniqueId())) return;
-        if (!views.containsKey(player.getUniqueId())) {
-            tasks.later(player, "timeout", 20L * 15L, () -> {
-                if (securityManager.needsGuiCaptcha(player.getUniqueId())) {
-                    securityManager.offerCaptchaRetry(player);
-                    views.remove(player.getUniqueId());
+        UUID playerId = player.getUniqueId();
+        if (!views.containsKey(playerId)) {
+            tasks.later(playerId, "timeout", 20L * 15L, target -> {
+                if (securityManager.needsGuiCaptcha(playerId)) {
+                    securityManager.offerCaptchaRetry(target);
+                    views.remove(playerId);
                     var penalty = securityManager.getModuleManager() != null
                             ? securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.GUI_CAPTCHA)
                             : com.l7defense.module.PenaltyAction.KICK;
-                    securityManager.handleViolation(player, com.l7defense.module.DefenseModule.GUI_CAPTCHA, "캡챠 인증 시간 초과");
+                    securityManager.handleViolation(target, com.l7defense.module.DefenseModule.GUI_CAPTCHA, "캡챠 인증 시간 초과");
                     if (penalty == com.l7defense.module.PenaltyAction.NOTIFY) {
-                        securityManager.passGuiCaptcha(player);
-                        tasks.later(player, "close", 1L, player::closeInventory);
+                        securityManager.passGuiCaptcha(target);
+                        tasks.later(playerId, "close", 1L, Player::closeInventory);
                     } else {
-                        if (player.isOnline()) {
-                            player.kick(Component.text("캡챠 인증 시간 초과. 다시 접속해주세요.", NamedTextColor.RED));
+                        if (target.isOnline()) {
+                            target.kick(Component.text("캡챠 인증 시간 초과. 다시 접속해주세요.", NamedTextColor.RED));
                         }
-                        if (player.isOnline()) {
-                            tasks.later(player, "retry", 20L, () -> {
-                                if (player.isOnline()) openCaptcha(player);
-                            });
+                        if (target.isOnline()) {
+                            tasks.later(playerId, "retry", 20L, this::openCaptcha);
                         }
                     }
                 }
@@ -100,7 +95,7 @@ public final class CaptchaListener implements Listener, AutoCloseable {
         for (int i = 0; i < 27; i++) {
             inv.setItem(i, (i == greenSlot) ? greenPane : redPane);
         }
-        views.put(player.getUniqueId(), inv);
+        views.put(playerId, inv);
         player.openInventory(inv);
     }
 
@@ -109,32 +104,30 @@ public final class CaptchaListener implements Listener, AutoCloseable {
     public void onInventoryClick(InventoryClickEvent event) {
         if (!(event.getWhoClicked() instanceof Player player)) return;
 
-
-        if (securityManager.needsGuiCaptcha(player.getUniqueId())) {
+        UUID playerId = player.getUniqueId();
+        if (securityManager.needsGuiCaptcha(playerId)) {
             event.setCancelled(true); // 아이템 이동 방지
 
-            if (event.getView().getTopInventory() == views.get(player.getUniqueId())
+            if (event.getView().getTopInventory() == views.get(playerId)
                     && event.getRawSlot() >= 0 && event.getRawSlot() < event.getView().getTopInventory().getSize()) {
                 ItemStack clicked = event.getCurrentItem();
                 if (clicked != null && clicked.getType() == Material.GREEN_STAINED_GLASS_PANE) {
-                    // 캡챠 통과
                     securityManager.passGuiCaptcha(player);
-                    tasks.cancel(player.getUniqueId());
-                    views.remove(player.getUniqueId());
-                    tasks.later(player, "close", 1L, player::closeInventory);
+                    tasks.cancel(playerId);
+                    views.remove(playerId);
+                    tasks.later(playerId, "close", 1L, Player::closeInventory);
                     player.sendMessage(Component.text("인증이 완료되었습니다. 환영합니다!", NamedTextColor.GREEN));
                 } else if (clicked != null && clicked.getType() == Material.RED_STAINED_GLASS_PANE) {
-                    views.remove(player.getUniqueId());
-                    tasks.cancel(player.getUniqueId());
+                    views.remove(playerId);
+                    tasks.cancel(playerId);
                     var penalty = securityManager.getModuleManager() != null
                             ? securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.GUI_CAPTCHA)
                             : com.l7defense.module.PenaltyAction.KICK;
                     securityManager.handleViolation(player, com.l7defense.module.DefenseModule.GUI_CAPTCHA, "잘못된 아이템 클릭");
                     if (penalty == com.l7defense.module.PenaltyAction.NOTIFY) {
                         securityManager.passGuiCaptcha(player);
-                        tasks.later(player, "close", 1L, player::closeInventory);
+                        tasks.later(playerId, "close", 1L, Player::closeInventory);
                     } else if (player.isOnline()) {
-                        // handleViolation이 이미 퇴장 처리하지 않은 경우(모듈 매니저 null 등)에만 폴백 킥
                         if (securityManager.getModuleManager() == null) {
                             player.kick(Component.text("잘못된 아이템을 클릭했습니다. 다시 시도하세요.", NamedTextColor.RED));
                         }
@@ -149,10 +142,11 @@ public final class CaptchaListener implements Listener, AutoCloseable {
     public void onInventoryClose(InventoryCloseEvent event) {
         if (!(event.getPlayer() instanceof Player player) || closed) return;
 
-        if (securityManager.needsGuiCaptcha(player.getUniqueId()) && event.getInventory() == views.get(player.getUniqueId())) {
-            tasks.later(player, "reopen", 5L, () -> {
-                if (player.isOnline() && securityManager.needsGuiCaptcha(player.getUniqueId())) {
-                    openCaptcha(player); // 닫으면 다시 염
+        UUID playerId = player.getUniqueId();
+        if (securityManager.needsGuiCaptcha(playerId) && event.getInventory() == views.get(playerId)) {
+            tasks.later(playerId, "reopen", 5L, p -> {
+                if (p.isOnline() && securityManager.needsGuiCaptcha(playerId)) {
+                    openCaptcha(p);
                 }
             });
         }
@@ -234,7 +228,24 @@ public final class CaptchaListener implements Listener, AutoCloseable {
         if (event.getWhoClicked() instanceof Player player && isAnyCaptchaPending(player.getUniqueId())) event.setCancelled(true);
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onAttackWhileCaptcha(org.bukkit.event.entity.EntityDamageByEntityEvent event) {
+        if (event.getDamager() instanceof Player player) {
+            UUID id = player.getUniqueId();
+            if (isAnyCaptchaPending(id) && !securityManager.needsEntityCaptcha(id)) {
+                event.setCancelled(true);
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onSwapWhileCaptcha(PlayerSwapHandItemsEvent event) {
+        if (isAnyCaptchaPending(event.getPlayer().getUniqueId())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         tasks.cancel(event.getPlayer().getUniqueId());
         views.remove(event.getPlayer().getUniqueId());
