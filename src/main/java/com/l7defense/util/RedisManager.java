@@ -24,10 +24,7 @@ public final class RedisManager implements AutoCloseable {
     private volatile JedisPool jedisPool;
     private volatile Jedis subscriberConnection;
     private volatile boolean closed;
-    private final java.util.concurrent.ThreadPoolExecutor publisher = new java.util.concurrent.ThreadPoolExecutor(
-            1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(1024),
-            task -> { Thread t = new Thread(task, "L7Defense-Redis-Publish"); t.setDaemon(true); return t; },
-            new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+    private final java.util.concurrent.ThreadPoolExecutor publisher;
     private JedisPubSub pubSub;
     private Thread subThread;
 
@@ -41,8 +38,12 @@ public final class RedisManager implements AutoCloseable {
         this.securityManager = securityManager;
         this.enabled = enabled;
 
-        if (!enabled) return;
+        if (!enabled) {
+            this.publisher = null;
+            return;
+        }
 
+        java.util.concurrent.ThreadPoolExecutor pub = null;
         try {
             JedisPoolConfig config = new JedisPoolConfig();
             config.setMaxTotal(8);
@@ -52,12 +53,20 @@ public final class RedisManager implements AutoCloseable {
             } else {
                 this.jedisPool = new JedisPool(config, host, port, 2000);
             }
+            pub = new java.util.concurrent.ThreadPoolExecutor(
+                    1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(1024),
+                    task -> { Thread t = new Thread(task, "L7Defense-Redis-Publish"); t.setDaemon(true); return t; },
+                    new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
             startSubscriber();
         } catch (Exception e) {
             logger.severe("[Redis] 연결 실패: " + e.getMessage());
             if (this.jedisPool != null) this.jedisPool.close();
             this.jedisPool = null;
+            if (pub != null) pub.shutdownNow();
+            pub = null;
         }
+        this.publisher = pub;
     }
 
     private void startSubscriber() {
@@ -108,7 +117,7 @@ public final class RedisManager implements AutoCloseable {
 
     private void publish(String channel, String ip) {
         JedisPool pool = jedisPool;
-        if (closed || pool == null || pool.isClosed() || !IpUtils.isLiteral(ip)) return;
+        if (closed || publisher == null || pool == null || pool.isClosed() || !IpUtils.isLiteral(ip)) return;
         try {
             publisher.execute(() -> {
                 if (closed) return;
@@ -122,7 +131,7 @@ public final class RedisManager implements AutoCloseable {
 
     public void shutdown() {
         closed = true;
-        publisher.shutdownNow();
+        if (publisher != null) publisher.shutdownNow();
         if (pubSub != null && pubSub.isSubscribed()) {
             try { pubSub.unsubscribe(); } catch (Exception ignored) {}
         }

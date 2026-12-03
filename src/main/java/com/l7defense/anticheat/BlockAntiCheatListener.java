@@ -27,13 +27,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 /**
  * 블록 상호작용 계열 안티치트 리스너.
- * <ul>
- *   <li>{@link DefenseModule#ANTI_FASTBREAK}: 비정상 빠른 채굴(FastBreak), 장거리 파괴, 뉴커(Nuker) 감지 및 취소</li>
- *   <li>{@link DefenseModule#ANTI_SCAFFOLD}: 발밑을 보지 않고 설치/고속 비은신 브릿징/공중 설치(Scaffold) 감지 및 취소</li>
- * </ul>
+ * - 플레이어별 단일 BlockActionState 통합으로 맵 파편화 및 누수 방지
+ * - 전달체 힘(Conduit Power), 거미줄/대나무 특수 도구 즉파, 비계(SCAFFOLDING) 오탐 예외 반영
  */
 public final class BlockAntiCheatListener implements Listener, AutoCloseable {
 
@@ -44,16 +43,27 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
     private final SecurityManager securityManager;
     private final ViolationTracker violationTracker;
     private final AntiCheatConfig config;
+    private final LongSupplier clock;
 
     private record DigSession(String worldName, int x, int y, int z, long startTimeMs) {}
-    private final Map<UUID, DigSession> activeDigs = new ConcurrentHashMap<>();
-    private final Map<UUID, Deque<Long>> hardBreakHistory = new ConcurrentHashMap<>();
-    private final Map<UUID, Deque<Long>> bridgePlaceHistory = new ConcurrentHashMap<>();
+
+    private static final class BlockActionState {
+        DigSession activeDig;
+        final Deque<Long> hardBreaks = new ArrayDeque<>();
+        final Deque<Long> bridgePlaces = new ArrayDeque<>();
+    }
+
+    private final Map<UUID, BlockActionState> states = new ConcurrentHashMap<>();
 
     public BlockAntiCheatListener(SecurityManager securityManager, ViolationTracker violationTracker) {
+        this(securityManager, violationTracker, System::currentTimeMillis);
+    }
+
+    public BlockAntiCheatListener(SecurityManager securityManager, ViolationTracker violationTracker, LongSupplier clock) {
         this.securityManager = securityManager;
         this.violationTracker = violationTracker;
         this.config = violationTracker.getConfig();
+        this.clock = clock != null ? clock : System::currentTimeMillis;
     }
 
     private boolean isModuleEnabled(DefenseModule module) {
@@ -62,7 +72,7 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
     }
 
     private boolean isExempt(Player player) {
-        if (player == null) return true;
+        if (player == null || !player.isOnline()) return true;
         if (player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return true;
         GameMode gm = player.getGameMode();
         return gm == GameMode.CREATIVE || gm == GameMode.SPECTATOR || player.isDead();
@@ -78,19 +88,27 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
         if (isExempt(player) || !isModuleEnabled(DefenseModule.ANTI_FASTBREAK)) return;
         Block b = event.getBlock();
         if (b == null || b.getWorld() == null) return;
-        if (event.getInstaBreak()) {
-            activeDigs.remove(player.getUniqueId());
-            return;
+
+        BlockActionState state = states.computeIfAbsent(player.getUniqueId(), k -> new BlockActionState());
+        synchronized (state) {
+            if (event.getInstaBreak()) {
+                state.activeDig = null;
+                return;
+            }
+            state.activeDig = new DigSession(
+                    b.getWorld().getName(), b.getX(), b.getY(), b.getZ(), clock.getAsLong()
+            );
         }
-        activeDigs.put(player.getUniqueId(), new DigSession(
-                b.getWorld().getName(), b.getX(), b.getY(), b.getZ(), System.currentTimeMillis()
-        ));
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onBlockDamageAbort(BlockDamageAbortEvent event) {
-        if (event.getPlayer() != null) {
-            activeDigs.remove(event.getPlayer().getUniqueId());
+        if (event.getPlayer() == null) return;
+        BlockActionState state = states.get(event.getPlayer().getUniqueId());
+        if (state != null) {
+            synchronized (state) {
+                state.activeDig = null;
+            }
         }
     }
 
@@ -117,45 +135,52 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
             return;
         }
 
+        BlockActionState state = states.computeIfAbsent(player.getUniqueId(), k -> new BlockActionState());
         Material type = block.getType();
-        float hardness = type.getHardness();
-        // 즉파 블록(경도 <= 0.15: 꽃, 잔디, 횃불, TNT 등)은 시간 검사 생략
-        if (hardness <= 0.15f) {
-            activeDigs.remove(player.getUniqueId());
+        ItemStack tool = player.getInventory() != null ? player.getInventory().getItemInMainHand() : null;
+
+        // 즉파/특수 예외 블록 (경도 <= 0.15, 거미줄+검/가위, 대나무+검 등)
+        if (isInstantOrSpecialFastBreak(type, tool)) {
+            synchronized (state) { state.activeDig = null; }
             return;
         }
 
-        ItemStack tool = player.getInventory() != null ? player.getInventory().getItemInMainHand() : null;
         int effLevel = tool != null ? tool.getEnchantmentLevel(Enchantment.DIG_SPEED) : 0;
-        int hasteAmp = getPotionAmplifier(player, PotionEffectType.FAST_DIGGING);
+        int hasteAmp = Math.max(
+                getPotionAmplifier(player, PotionEffectType.FAST_DIGGING),
+                getPotionAmplifier(player, PotionEffectType.CONDUIT_POWER)
+        );
         int fatigueAmp = getPotionAmplifier(player, PotionEffectType.SLOW_DIGGING);
 
-        long expectedMinMs = estimateMinBreakTimeMs(hardness, tool, effLevel, hasteAmp, fatigueAmp, config.getFastBreakTolerance());
+        long expectedMinMs = estimateMinBreakTimeMs(
+                type.getHardness(), tool, effLevel, hasteAmp, fatigueAmp, config.getFastBreakTolerance()
+        );
 
-        // 1-B. 채굴 시간 검증 (기대 최소 시간이 200ms 이상인 단단한 블록 대상)
-        DigSession session = activeDigs.remove(player.getUniqueId());
-        long now = System.currentTimeMillis();
-        if (expectedMinMs >= 200L) {
-            if (session != null
-                    && session.worldName().equals(block.getWorld().getName())
-                    && session.x() == block.getX()
-                    && session.y() == block.getY()
-                    && session.z() == block.getZ()) {
-                long actualMs = now - session.startTimeMs();
-                if (actualMs < expectedMinMs) {
-                    if (config.isCancelActions()) {
-                        event.setCancelled(true);
+        long now = clock.getAsLong();
+        synchronized (state) {
+            DigSession session = state.activeDig;
+            state.activeDig = null;
+
+            if (expectedMinMs >= 200L) {
+                if (session != null
+                        && session.worldName().equals(block.getWorld().getName())
+                        && session.x() == block.getX()
+                        && session.y() == block.getY()
+                        && session.z() == block.getZ()) {
+                    long actualMs = now - session.startTimeMs();
+                    if (actualMs < expectedMinMs) {
+                        if (config.isCancelActions()) {
+                            event.setCancelled(true);
+                        }
+                        String reason = String.format(Locale.ROOT, "빠른 채굴(FastBreak) 감지 (%s: %dms < 최소 %dms)",
+                                type.name(), actualMs, expectedMinMs);
+                        violationTracker.recordViolation(player, DefenseModule.ANTI_FASTBREAK, 1, reason);
+                        return;
                     }
-                    String reason = String.format(Locale.ROOT, "빠른 채굴(FastBreak) 감지 (%s: %dms < 최소 %dms)",
-                            type.name(), actualMs, expectedMinMs);
-                    violationTracker.recordViolation(player, DefenseModule.ANTI_FASTBREAK, 1, reason);
-                    return;
                 }
-            }
 
-            // 1-C. 단단한 블록 초당 파괴량(Nuker) 검사
-            Deque<Long> breaks = hardBreakHistory.computeIfAbsent(player.getUniqueId(), k -> new ArrayDeque<>());
-            synchronized (breaks) {
+                // 1-C. 단단한 블록 초당 파괴량(Nuker) 검사
+                Deque<Long> breaks = state.hardBreaks;
                 while (!breaks.isEmpty() && now - breaks.peekFirst() > 1000L) {
                     breaks.pollFirst();
                 }
@@ -185,10 +210,13 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
 
         Block placed = event.getBlockPlaced();
         if (placed == null || placed.getWorld() == null) return;
+        // 바닐라 비계(SCAFFOLDING)는 특수 설치 메커니즘이 있으므로 오탐 예외 처리
+        if (placed.getType() == Material.SCAFFOLDING) return;
+
         Location pLoc = player.getLocation();
         if (pLoc == null || pLoc.getWorld() != placed.getWorld()) return;
 
-        // 2-A. 공중(AirPlace) 설치 검사: 인접 6면 중 어떤 블록에도 맞닿아 있지 않은 경우
+        // 2-A. 공중(AirPlace) 설치 검사
         Block against = event.getBlockAgainst();
         if (against != null && against.getType().isAir() && !hasAdjacentSupport(placed)) {
             if (config.isCancelActions()) {
@@ -199,14 +227,13 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
             return;
         }
 
-        // 플레이어 발 바로 아래(Y - 1)에 블록을 설치하는 브릿징 상황인지 확인
         boolean isUnderFeet = placed.getY() == pLoc.getBlockY() - 1
                 && Math.abs(placed.getX() - pLoc.getBlockX()) <= 1
                 && Math.abs(placed.getZ() - pLoc.getBlockZ()) <= 1;
 
         if (!isUnderFeet) return;
 
-        // 2-B. 발밑을 보지 않고(Pitch가 수평/위쪽) 발밑에 블록 설치 (Silent Scaffold)
+        // 2-B. 발밑을 보지 않고 설치 (Silent Scaffold)
         float pitch = pLoc.getPitch();
         if (pitch < config.getScaffoldMaxPitch()) {
             if (config.isCancelActions()) {
@@ -218,11 +245,12 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
             return;
         }
 
-        // 2-C. 웅크리지 않고 질주하며 비정상적 속도로 발밑 브릿징
+        // 2-C. 비은신 질주 초고속 브릿징
         if (player.isSprinting() && !player.isSneaking()) {
-            long now = System.currentTimeMillis();
-            Deque<Long> places = bridgePlaceHistory.computeIfAbsent(player.getUniqueId(), k -> new ArrayDeque<>());
-            synchronized (places) {
+            long now = clock.getAsLong();
+            BlockActionState state = states.computeIfAbsent(player.getUniqueId(), k -> new BlockActionState());
+            synchronized (state) {
+                Deque<Long> places = state.bridgePlaces;
                 while (!places.isEmpty() && now - places.peekFirst() > 1000L) {
                     places.pollFirst();
                 }
@@ -240,21 +268,28 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
         }
     }
 
+    private static boolean isInstantOrSpecialFastBreak(Material blockType, ItemStack tool) {
+        if (blockType == null || blockType.getHardness() <= 0.15f) return true;
+        if (blockType == Material.SLIME_BLOCK || blockType == Material.HONEY_BLOCK
+                || blockType == Material.TNT || blockType == Material.SCAFFOLDING) {
+            return true;
+        }
+        String toolName = (tool != null && !tool.getType().isAir()) ? tool.getType().name() : "";
+        if (blockType == Material.BAMBOO && toolName.endsWith("_SWORD")) return true;
+        if (blockType == Material.COBWEB && (toolName.endsWith("_SWORD") || "SHEARS".equals(toolName))) return true;
+        return false;
+    }
+
     private boolean hasAdjacentSupport(Block block) {
         for (BlockFace face : ADJACENT_FACES) {
             Block rel = block.getRelative(face);
-            if (!rel.getType().isAir() && !rel.isLiquid()) {
+            if (rel != null && !rel.getType().isAir() && !rel.isLiquid()) {
                 return true;
             }
         }
         return false;
     }
 
-    // ─── 순수 계산 헬퍼 (단위 테스트 가능) ─────────────────────────────
-
-    /**
-     * 바닐라 마인크래프트 채굴 공식의 보수적 하한선(오탐 방지를 위해 최적 도구 가정 + 안전 계수 적용)을 계산합니다.
-     */
     static long estimateMinBreakTimeMs(float hardness, ItemStack tool, int efficiencyLevel,
                                        int hasteAmp, int fatigueAmp, double tolerance) {
         if (hardness <= 0.0f) return 0L;
@@ -276,10 +311,9 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
             speedMult *= fatigueFactor;
         }
 
-        // 바닐라 공식: damagePerTick = speedMult / hardness / 30 (적합한 도구 기준)
         double damagePerTick = speedMult / (hardness * 30.0);
         if (damagePerTick >= 1.0) {
-            return 0L; // 즉파 가능 (예: 효율 V + 성급함 II 돌)
+            return 0L;
         }
         double ticks = Math.ceil(1.0 / damagePerTick);
         double theoreticalMs = ticks * 50.0;
@@ -304,20 +338,15 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
         return effect != null ? effect.getAmplifier() : -1;
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         if (event.getPlayer() != null) {
-            UUID id = event.getPlayer().getUniqueId();
-            activeDigs.remove(id);
-            hardBreakHistory.remove(id);
-            bridgePlaceHistory.remove(id);
+            states.remove(event.getPlayer().getUniqueId());
         }
     }
 
     @Override
     public void close() {
-        activeDigs.clear();
-        hardBreakHistory.clear();
-        bridgePlaceHistory.clear();
+        states.clear();
     }
 }

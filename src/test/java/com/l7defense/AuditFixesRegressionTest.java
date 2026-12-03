@@ -1,0 +1,239 @@
+package com.l7defense;
+
+import com.l7defense.anticheat.AntiCheatConfig;
+import com.l7defense.anticheat.MovementAntiCheatListener;
+import com.l7defense.anticheat.ViolationTracker;
+import com.l7defense.listener.ConnectionListener;
+import com.l7defense.listener.ResourcePackVerifier;
+import com.l7defense.manager.DiscordWebhookManager;
+import com.l7defense.manager.PacketAntiXrayManager;
+import com.l7defense.manager.SecurityManager;
+import com.l7defense.manager.ViolationLogManager;
+import com.l7defense.module.DefenseModule;
+import com.l7defense.module.PenaltyAction;
+import org.bukkit.GameMode;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.entity.Player;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerResourcePackStatusEvent;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.net.InetAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Logger;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.*;
+
+class AuditFixesRegressionTest {
+
+    @Test
+    void antiCheatConfigSanitizesNaNAndInfinity() {
+        var cfg = new AntiCheatConfig(
+                true, 60, 5000L, 14, 6,
+                Double.NaN, 6, 26,
+                Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NaN,
+                Double.NaN, Double.POSITIVE_INFINITY, Double.NaN, 150L, 3,
+                Double.NaN, Double.POSITIVE_INFINITY, 14, Float.NaN, 10,
+                1050L, 600L, 5, null
+        );
+        assertTrue(Double.isFinite(cfg.getBaseMaxHorizontalSpeed()));
+        assertTrue(Double.isFinite(cfg.getMaxReach()));
+        assertTrue(Double.isFinite(cfg.getFastBreakTolerance()));
+        assertTrue(Float.isFinite(cfg.getScaffoldMaxPitch()));
+    }
+
+    @Test
+    void violationTrackerDecaysIndependentlyPerModuleAndDoesNotRefreshOnRead() throws Exception {
+        try (var env = new TestServer()) {
+            when(env.modules.isEnabled(any())).thenReturn(true);
+            when(env.modules.getPenalty(any())).thenReturn(PenaltyAction.NOTIFY);
+
+            AtomicLong now = new AtomicLong(100_000L);
+            var tracker = new ViolationTracker(env.security, AntiCheatConfig.defaults(), now::get);
+            var player = env.player(UUID.randomUUID());
+
+            tracker.recordViolation(player, DefenseModule.ANTI_FLY, 2, "Fly");
+            now.addAndGet(30_000L); // +30s
+            // Violating ANTI_SPEED must NOT refresh ANTI_FLY's decay timer
+            tracker.recordViolation(player, DefenseModule.ANTI_SPEED, 2, "Speed");
+            // Reading ANTI_FLY must NOT refresh its decay timer
+            assertEquals(2, tracker.getViolationLevel(player.getUniqueId(), DefenseModule.ANTI_FLY));
+
+            now.addAndGet(35_000L); // +65s since ANTI_FLY (past 60s), +35s since ANTI_SPEED
+            assertEquals(0, tracker.getViolationLevel(player.getUniqueId(), DefenseModule.ANTI_FLY));
+            assertEquals(2, tracker.getViolationLevel(player.getUniqueId(), DefenseModule.ANTI_SPEED));
+
+            tracker.close();
+        }
+    }
+
+    @Test
+    void violationLogManagerRotatesSafelyAndIgnoresPostCloseCalls(@TempDir Path tempDir) throws Exception {
+        Logger logger = Logger.getAnonymousLogger();
+        var logManager = new ViolationLogManager(logger, tempDir, true, 1024L);
+        for (int i = 0; i < 30; i++) {
+            logManager.logViolation("Cheater" + i, "u-" + i, "192.0.2.1",
+                    DefenseModule.ANTI_FLY, PenaltyAction.NOTIFY, "A long detail payload for rotation test #" + i);
+        }
+        logManager.close();
+
+        // Calling logViolation after close() must never throw RejectedExecutionException
+        assertDoesNotThrow(() -> logManager.logViolation("Late", "u-late", "192.0.2.2",
+                DefenseModule.ANTI_SPEED, PenaltyAction.KICK, "After close"));
+
+        Path rotated = tempDir.resolve("logs").resolve("violations.jsonl.old");
+        assertTrue(Files.exists(rotated), "Log file should rotate once maxFileBytes is exceeded");
+    }
+
+    @Test
+    void discordWebhookClampsLongFieldsAndRateLimitsTestMessage() {
+        String longReason = "X".repeat(2000);
+        String payload = DiscordWebhookManager.buildViolationPayload(
+                "Srv", "Player", "192.0.2.1", DefenseModule.ANTI_FLY, PenaltyAction.BAN, longReason, 0xE74C3C);
+        assertFalse(payload.contains("X".repeat(1200)), "Embed field values must be clamped");
+
+        try (var manager = new DiscordWebhookManager(
+                Logger.getAnonymousLogger(), true, "http://127.0.0.1:9/hook", 60, true, true, "Srv", true)) {
+            assertTrue(manager.isEnabled());
+            assertTrue(manager.sendTestMessage());
+            assertFalse(manager.sendTestMessage(), "Immediate second test message should be rate-limited");
+        }
+    }
+
+    @Test
+    void pingCheckDoesNotShortCircuitEntropyCheck() throws Exception {
+        try (var env = new TestServer()) {
+            when(env.modules.isEnabled(DefenseModule.PING)).thenReturn(true);
+            when(env.modules.getPenalty(DefenseModule.PING)).thenReturn(PenaltyAction.NOTIFY);
+            when(env.modules.isEnabled(DefenseModule.ENTROPY)).thenReturn(true);
+            when(env.modules.getPenalty(DefenseModule.ENTROPY)).thenReturn(PenaltyAction.KICK);
+            when(env.modules.isEnabled(DefenseModule.GEYSER_BLOCK)).thenReturn(false);
+            when(env.modules.isEnabled(DefenseModule.VPN)).thenReturn(false);
+
+            var listener = new ConnectionListener(
+                    env.security, Logger.getAnonymousLogger(),
+                    true, true, Set.of(), Set.of(),
+                    true, false, false, false, false, List.of(), false, true
+            );
+
+            // Random high-entropy bot name without prior ping
+            var event = new AsyncPlayerPreLoginEvent("x9k2m7q4z1p8", InetAddress.getByName("198.51.100.5"), UUID.randomUUID());
+            listener.onAsyncPreLogin(event);
+
+            assertEquals(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, event.getLoginResult(),
+                    "ENTROPY KICK must still run even when PING check ran first");
+        }
+    }
+
+    @Test
+    void resourcePackDownloadFailureDoesNotIpBanPlayer() throws Exception {
+        try (var env = new TestServer()) {
+            when(env.modules.isEnabled(DefenseModule.RP_CAPTCHA)).thenReturn(true);
+            when(env.modules.getPenalty(DefenseModule.RP_CAPTCHA)).thenReturn(PenaltyAction.BAN);
+
+            var player = env.player(UUID.randomUUID());
+            env.security.flagForResourcePackCaptcha(player.getUniqueId());
+            env.security.getCaptchas().join(player.getUniqueId());
+
+            var verifier = new ResourcePackVerifier(env.plugin, env.security, true);
+            verifier.startVerification(player);
+
+            var status = new PlayerResourcePackStatusEvent(player, null, PlayerResourcePackStatusEvent.Status.FAILED_DOWNLOAD);
+            verifier.onResourcePackStatus(status);
+
+            assertFalse(env.security.isBlocked("192.0.2.1"), "Download failure must NOT permanently IP-ban player");
+            verifier.close();
+        }
+    }
+
+    @Test
+    void poisonDamageDoesNotGrantFlyGrace() throws Exception {
+        try (var env = new TestServer()) {
+            when(env.modules.isEnabled(DefenseModule.ANTI_FLY)).thenReturn(true);
+            when(env.modules.getPenalty(DefenseModule.ANTI_FLY)).thenReturn(PenaltyAction.NOTIFY);
+
+            World world = mock(World.class);
+            UUID worldId = UUID.randomUUID();
+            when(world.getUID()).thenReturn(worldId);
+            when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
+            when(env.server.getWorld(worldId)).thenReturn(world);
+
+            Block stone = mock(Block.class);
+            when(stone.getType()).thenReturn(Material.STONE);
+            Block air = mock(Block.class);
+            when(air.getType()).thenReturn(Material.AIR);
+            when(world.getBlockAt(anyInt(), anyInt(), anyInt())).thenAnswer(inv -> {
+                int y = inv.getArgument(1);
+                return y <= 63 ? stone : air;
+            });
+
+            Player player = env.player(UUID.randomUUID());
+            when(player.getGameMode()).thenReturn(GameMode.SURVIVAL);
+            when(player.getWorld()).thenReturn(world);
+
+            AtomicLong now = new AtomicLong(10_000L);
+            var tracker = new ViolationTracker(env.security, AntiCheatConfig.defaults(), now::get);
+            var listener = new MovementAntiCheatListener(env.security, tracker, now::get);
+
+            // Establish ground
+            listener.onMove(new PlayerMoveEvent(player, new Location(world, 0, 64, 0), new Location(world, 0.2, 64, 0)));
+
+            // Apply POISON damage (non-knockback cause) and attempt to fly
+            EntityDamageEvent poison = mock(EntityDamageEvent.class);
+            when(poison.getCause()).thenReturn(EntityDamageEvent.DamageCause.POISON);
+            when(poison.getEntity()).thenReturn(player);
+            listener.onDamage(poison);
+
+            for (int i = 0; i < 8; i++) {
+                now.addAndGet(50L);
+                listener.onMove(new PlayerMoveEvent(player,
+                        new Location(world, 0.2, 65.0 + i * 0.4, 0),
+                        new Location(world, 0.2, 65.4 + i * 0.4, 0)));
+            }
+            assertTrue(tracker.getViolationLevel(player.getUniqueId(), DefenseModule.ANTI_FLY) >= 1,
+                    "POISON damage must NOT grant Fly bypass grace");
+
+            listener.close();
+            tracker.close();
+        }
+    }
+
+    @Test
+    void securitySnapshotPreservesBansAcrossReloadAndPacketAntiXrayRestoresOnDisable() throws Exception {
+        try (var env = new TestServer()) {
+            env.security.blockIp("203.0.113.42", "Test ban");
+            assertEquals(1, env.security.getBlockedCount());
+            SecurityManager.RuntimeSnapshot snap = env.security.exportSnapshot();
+
+            var fresh = new SecurityManager(20, 30, 15, 10, 10, 1000, 10, 50, 60, 3, 3, 15);
+            fresh.importSnapshot(snap);
+            assertTrue(fresh.isBlocked("203.0.113.42"), "Active bans must survive reload snapshot");
+            fresh.shutdown();
+
+            // PacketAntiXrayManager world unload & restoreAllBlocksAndDecoys
+            World world = mock(World.class);
+            when(world.getName()).thenReturn("mining_world");
+            Player miner = env.player(UUID.randomUUID());
+            when(miner.getWorld()).thenReturn(world);
+            var px = new PacketAntiXrayManager(env.plugin, env.security, true, false, true, true);
+            px.injectDecoy(miner, new Location(world, 10, -20, 10), Material.DEEPSLATE_DIAMOND_ORE);
+            assertEquals(1, px.getActiveDecoyCount(miner.getUniqueId()));
+            px.restoreAllBlocksAndDecoys();
+            assertEquals(0, px.getActiveDecoyCount(miner.getUniqueId()));
+            px.close();
+        }
+    }
+}

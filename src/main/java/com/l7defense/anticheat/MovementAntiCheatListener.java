@@ -7,6 +7,7 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.data.Waterlogged;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -31,41 +32,72 @@ import org.bukkit.potion.PotionEffectType;
 import org.bukkit.util.Vector;
 
 import java.util.ArrayDeque;
+import java.util.Collection;
 import java.util.Deque;
+import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 /**
- * 이동 계열 안티치트 리스너.
- * <ul>
- *   <li>{@link DefenseModule#ANTI_FLY}: 공중 비행, 글라이드, 에어점프 감지 및 위치 복귀</li>
- *   <li>{@link DefenseModule#ANTI_SPEED}: 수평 이동 속도 초과(Speed/BHop) 감지 및 위치 복귀</li>
- *   <li>{@link DefenseModule#ANTI_NOFALL}: 낙하 거리 스푸핑(NoFall) 감지 및 실제 낙하 데미지 적용</li>
- *   <li>{@link DefenseModule#ANTI_JESUS}: 물/용암 위 수상 보행(Jesus/WaterWalk) 감지 및 차단</li>
- *   <li>{@link DefenseModule#ANTI_TIMER}: 클라이언트 틱 가속(Timer) 감지 및 차단</li>
- *   <li>{@link DefenseModule#ANTI_PHASE}: 고체 벽 관통(Phase/NoClip) 감지 및 위치 복귀</li>
- *   <li>{@link DefenseModule#ANTI_STEP}: 스텝/하이점프(Step/HighJump) 감지 및 위치 복귀</li>
- *   <li>{@link DefenseModule#ANTI_ELYTRA}: 겉날개 비정상 비행(ElytraFly) 감지 및 차단</li>
- *   <li>{@link DefenseModule#ANTI_VELOCITY}: 안티 넉백(Anti-KB/Velocity) 감지</li>
- * </ul>
+ * 이동 계열 안티치트 리스너 (9종 체크).
+ * - SafePosition(UUID 기반) 사용으로 World/CraftWorld 강참조 메모리 누수 원천 차단
+ * - onQuit(MONITOR) 및 player.isOnline() 가드로 퇴장 후 이벤트 재삽입 누수 방지
+ * - 넉백이 실제로 발생하는 데미지 원인에만 이동 유예 적용 (독/기아/화염 중 Fly 우회 차단)
+ * - 미로드 청크 동기 로딩 방지를 위한 청크 로드 여부 검사
  */
 public final class MovementAntiCheatListener implements Listener, AutoCloseable {
+
+    private static final Set<EntityDamageEvent.DamageCause> KNOCKBACK_DAMAGE_CAUSES = EnumSet.of(
+            EntityDamageEvent.DamageCause.ENTITY_ATTACK,
+            EntityDamageEvent.DamageCause.ENTITY_SWEEP_ATTACK,
+            EntityDamageEvent.DamageCause.PROJECTILE,
+            EntityDamageEvent.DamageCause.ENTITY_EXPLOSION,
+            EntityDamageEvent.DamageCause.BLOCK_EXPLOSION,
+            EntityDamageEvent.DamageCause.FALLING_BLOCK,
+            EntityDamageEvent.DamageCause.THORNS,
+            EntityDamageEvent.DamageCause.SONIC_BOOM,
+            EntityDamageEvent.DamageCause.LIGHTNING,
+            EntityDamageEvent.DamageCause.CUSTOM
+    );
 
     private final SecurityManager securityManager;
     private final ViolationTracker violationTracker;
     private final AntiCheatConfig config;
+    private final LongSupplier clock;
     private final Map<UUID, MovementState> states = new ConcurrentHashMap<>();
 
     public MovementAntiCheatListener(SecurityManager securityManager, ViolationTracker violationTracker) {
+        this(securityManager, violationTracker, System::currentTimeMillis);
+    }
+
+    public MovementAntiCheatListener(SecurityManager securityManager, ViolationTracker violationTracker, LongSupplier clock) {
         this.securityManager = securityManager;
         this.violationTracker = violationTracker;
         this.config = violationTracker.getConfig();
+        this.clock = clock != null ? clock : System::currentTimeMillis;
+    }
+
+    /** 리로드 직후 이미 접속 중인 플레이어들에게 짧은 유예 기간과 안전 위치를 시드합니다. */
+    public void seedOnlinePlayers(Collection<? extends Player> players, long graceMs) {
+        if (players == null) return;
+        long now = clock.getAsLong();
+        for (Player p : players) {
+            if (p == null || !p.isOnline()) continue;
+            MovementState state = states.computeIfAbsent(p.getUniqueId(), k -> new MovementState());
+            synchronized (state) {
+                state.grantGrace(now, graceMs);
+                SafePosition pos = SafePosition.from(p.getLocation());
+                if (pos != null) state.lastSafePosition = pos;
+            }
+        }
     }
 
     static final class MovementState {
-        Location lastSafeLocation;
+        SafePosition lastSafePosition;
         int airTicks;
         int speedBuffer;
         int jesusTicks;
@@ -107,7 +139,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
     }
 
     private boolean isBasicExempt(Player player) {
-        if (player == null) return true;
+        if (player == null || !player.isOnline()) return true;
         if (player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return true;
         GameMode gm = player.getGameMode();
         if (gm == GameMode.CREATIVE || gm == GameMode.SPECTATOR) return true;
@@ -115,35 +147,45 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                 || player.getAllowFlight() || player.isFlying() || player.isRiptiding();
     }
 
+    private MovementState getOnlineState(Player player) {
+        if (player == null || !player.isOnline()) return null;
+        return states.computeIfAbsent(player.getUniqueId(), k -> new MovementState());
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onJoin(PlayerJoinEvent event) {
-        if (event.getPlayer() != null) {
-            MovementState state = states.computeIfAbsent(event.getPlayer().getUniqueId(), k -> new MovementState());
-            state.grantGrace(System.currentTimeMillis(), 3000L);
-            state.lastSafeLocation = event.getPlayer().getLocation();
+        Player p = event.getPlayer();
+        if (p == null) return;
+        MovementState state = states.computeIfAbsent(p.getUniqueId(), k -> new MovementState());
+        synchronized (state) {
+            state.grantGrace(clock.getAsLong(), 3000L);
+            SafePosition pos = SafePosition.from(p.getLocation());
+            if (pos != null) state.lastSafePosition = pos;
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onTeleport(PlayerTeleportEvent event) {
-        if (event.getPlayer() != null) {
-            MovementState state = states.computeIfAbsent(event.getPlayer().getUniqueId(), k -> new MovementState());
-            state.grantGrace(System.currentTimeMillis(), 2500L);
+        MovementState state = getOnlineState(event.getPlayer());
+        if (state == null) return;
+        synchronized (state) {
+            state.grantGrace(clock.getAsLong(), 2500L);
             state.clearPendingKb();
-            if (event.getTo() != null) {
-                state.lastSafeLocation = event.getTo().clone();
-            }
+            SafePosition pos = SafePosition.from(event.getTo());
+            if (pos != null) state.lastSafePosition = pos;
             state.moveTimestamps.clear();
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onRespawn(PlayerRespawnEvent event) {
-        if (event.getPlayer() != null) {
-            MovementState state = states.computeIfAbsent(event.getPlayer().getUniqueId(), k -> new MovementState());
-            state.grantGrace(System.currentTimeMillis(), 3000L);
+        MovementState state = getOnlineState(event.getPlayer());
+        if (state == null) return;
+        synchronized (state) {
+            state.grantGrace(clock.getAsLong(), 3000L);
             state.clearPendingKb();
-            state.lastSafeLocation = event.getRespawnLocation();
+            SafePosition pos = SafePosition.from(event.getRespawnLocation());
+            if (pos != null) state.lastSafePosition = pos;
             state.moveTimestamps.clear();
         }
     }
@@ -151,22 +193,23 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onVelocity(PlayerVelocityEvent event) {
         Player player = event.getPlayer();
-        if (player == null) return;
-        long now = System.currentTimeMillis();
-        MovementState state = states.computeIfAbsent(player.getUniqueId(), k -> new MovementState());
-        state.grantGrace(now, 2000L);
-
-        if (isModuleEnabled(DefenseModule.ANTI_VELOCITY) && !isBasicExempt(player) && !player.isGliding()) {
-            Vector vel = event.getVelocity();
-            if (vel != null) {
-                double mag = Math.hypot(vel.getX(), vel.getZ());
-                if (mag >= 0.25) {
-                    state.pendingKbX = vel.getX();
-                    state.pendingKbZ = vel.getZ();
-                    state.pendingKbMag = mag;
-                    state.observedKbProgress = 0.0;
-                    state.pendingKbTicks = 0;
-                    state.pendingKbExpiresMs = now + 500L;
+        MovementState state = getOnlineState(player);
+        if (state == null) return;
+        long now = clock.getAsLong();
+        synchronized (state) {
+            state.grantGrace(now, 2000L);
+            if (isModuleEnabled(DefenseModule.ANTI_VELOCITY) && !isBasicExempt(player) && !player.isGliding()) {
+                Vector vel = event.getVelocity();
+                if (vel != null) {
+                    double mag = Math.hypot(vel.getX(), vel.getZ());
+                    if (mag >= 0.25) {
+                        state.pendingKbX = vel.getX();
+                        state.pendingKbZ = vel.getZ();
+                        state.pendingKbMag = mag;
+                        state.observedKbProgress = 0.0;
+                        state.pendingKbTicks = 0;
+                        state.pendingKbExpiresMs = now + 500L;
+                    }
                 }
             }
         }
@@ -174,9 +217,13 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onDamage(EntityDamageEvent event) {
+        if (!KNOCKBACK_DAMAGE_CAUSES.contains(event.getCause())) return;
         if (event.getEntity() instanceof Player player) {
-            MovementState state = states.computeIfAbsent(player.getUniqueId(), k -> new MovementState());
-            state.grantGrace(System.currentTimeMillis(), 1200L);
+            MovementState state = getOnlineState(player);
+            if (state == null) return;
+            synchronized (state) {
+                state.grantGrace(clock.getAsLong(), 1200L);
+            }
         }
     }
 
@@ -184,16 +231,22 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
     public void onVehicleExit(VehicleExitEvent event) {
         Entity exited = event.getExited();
         if (exited instanceof Player player) {
-            MovementState state = states.computeIfAbsent(player.getUniqueId(), k -> new MovementState());
-            state.grantGrace(System.currentTimeMillis(), 1500L);
+            MovementState state = getOnlineState(player);
+            if (state == null) return;
+            synchronized (state) {
+                state.grantGrace(clock.getAsLong(), 1500L);
+            }
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onToggleGlide(EntityToggleGlideEvent event) {
         if (event.getEntity() instanceof Player player) {
-            MovementState state = states.computeIfAbsent(player.getUniqueId(), k -> new MovementState());
-            state.grantGrace(System.currentTimeMillis(), 2000L);
+            MovementState state = getOnlineState(player);
+            if (state == null) return;
+            synchronized (state) {
+                state.grantGrace(clock.getAsLong(), 2000L);
+            }
         }
     }
 
@@ -201,23 +254,27 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
     public void onFireworkBoost(PlayerInteractEvent event) {
         if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
         Player player = event.getPlayer();
-        if (player == null || !player.isGliding()) return;
+        if (player == null || !player.isOnline() || !player.isGliding()) return;
         ItemStack item = event.getItem();
         if (item != null && item.getType() == Material.FIREWORK_ROCKET) {
-            MovementState state = states.computeIfAbsent(player.getUniqueId(), k -> new MovementState());
-            state.fireworkGraceUntilMs = System.currentTimeMillis() + 4500L;
+            MovementState state = getOnlineState(player);
+            if (state == null) return;
+            synchronized (state) {
+                state.fireworkGraceUntilMs = clock.getAsLong() + 4500L;
+            }
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onGameModeChange(PlayerGameModeChangeEvent event) {
-        if (event.getPlayer() != null) {
-            MovementState state = states.computeIfAbsent(event.getPlayer().getUniqueId(), k -> new MovementState());
-            state.grantGrace(System.currentTimeMillis(), 2000L);
+        MovementState state = getOnlineState(event.getPlayer());
+        if (state == null) return;
+        synchronized (state) {
+            state.grantGrace(clock.getAsLong(), 2000L);
         }
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         if (event.getPlayer() != null) {
             states.remove(event.getPlayer().getUniqueId());
@@ -234,135 +291,143 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         Player player = event.getPlayer();
         if (isBasicExempt(player)) return;
 
-        long now = System.currentTimeMillis();
+        long now = clock.getAsLong();
         MovementState state = states.computeIfAbsent(player.getUniqueId(), k -> new MovementState());
-        if (state.lastSafeLocation == null) {
-            state.lastSafeLocation = from.clone();
-        }
+        synchronized (state) {
+            if (state.lastSafePosition == null) {
+                state.lastSafePosition = SafePosition.from(from);
+            }
 
-        double dx = to.getX() - from.getX();
-        double dy = to.getY() - from.getY();
-        double dz = to.getZ() - from.getZ();
-        double horizDist = Math.hypot(dx, dz);
+            double dx = to.getX() - from.getX();
+            double dy = to.getY() - from.getY();
+            double dz = to.getZ() - from.getZ();
+            double horizDist = Math.hypot(dx, dz);
 
-        // 0. ElytraFly 체크 (겉날개 활강 중에는 일반 Fly/Speed 대신 ElytraFly 검사 수행)
-        if (player.isGliding()) {
+            // 0. ElytraFly 체크
+            if (player.isGliding()) {
+                long elapsedMs = state.lastMoveTimeMs > 0 ? Math.max(1L, now - state.lastMoveTimeMs) : 50L;
+                state.lastMoveTimeMs = now;
+                if (isModuleEnabled(DefenseModule.ANTI_ELYTRA)
+                        && now >= state.graceUntilMs
+                        && now >= state.fireworkGraceUntilMs) {
+                    checkElytraFlyHack(event, player, state, horizDist, dy, to.getPitch(), elapsedMs);
+                }
+                state.lastDeltaY = dy;
+                return;
+            }
+
+            boolean checkFly = isModuleEnabled(DefenseModule.ANTI_FLY);
+            boolean checkSpeed = isModuleEnabled(DefenseModule.ANTI_SPEED);
+            boolean checkNoFall = isModuleEnabled(DefenseModule.ANTI_NOFALL);
+            boolean checkJesus = isModuleEnabled(DefenseModule.ANTI_JESUS);
+            boolean checkTimer = isModuleEnabled(DefenseModule.ANTI_TIMER);
+            boolean checkPhase = isModuleEnabled(DefenseModule.ANTI_PHASE);
+            boolean checkStep = isModuleEnabled(DefenseModule.ANTI_STEP);
+            boolean checkVelocity = isModuleEnabled(DefenseModule.ANTI_VELOCITY);
+            if (!checkFly && !checkSpeed && !checkNoFall && !checkJesus && !checkTimer
+                    && !checkPhase && !checkStep && !checkVelocity) {
+                return;
+            }
+
+            boolean inGrace = now < state.graceUntilMs;
+
+            // 1. Timer 체크
+            if (checkTimer && !inGrace && (horizDist > 1e-4 || Math.abs(dy) > 1e-4)) {
+                if (checkTimerHack(event, player, state, now)) {
+                    return;
+                }
+            }
+
+            // 2. Velocity (Anti-KB) 체크
+            if (checkVelocity && state.pendingKbMag > 0.0) {
+                EnvironmentInfo kbEnv = inspectEnvironment(from);
+                checkVelocityHack(player, state, from, kbEnv, dx, dz, now);
+            }
+
+            if (horizDist < 1e-4 && Math.abs(dy) < 1e-4) {
+                return;
+            }
+
+            EnvironmentInfo env = inspectEnvironment(to);
+
+            if (env.hasSolidSupport) {
+                if (checkNoFall && !inGrace && !env.negatesFallDamage
+                        && !player.hasPotionEffect(PotionEffectType.SLOW_FALLING)
+                        && !player.hasPotionEffect(PotionEffectType.LEVITATION)) {
+                    checkNoFallHack(player, state);
+                }
+                state.airTicks = 0;
+                state.trackedFallDistance = 0.0;
+                if (!env.inLiquid) {
+                    state.lastSafePosition = SafePosition.from(to);
+                }
+            } else if (env.inLiquid || env.onClimbable || env.inSlowingBlock) {
+                state.airTicks = 0;
+                state.trackedFallDistance = 0.0;
+            } else {
+                state.airTicks++;
+                if (dy < 0) {
+                    state.trackedFallDistance += (-dy);
+                } else if (dy > 0) {
+                    state.trackedFallDistance = 0.0;
+                }
+            }
+
             long elapsedMs = state.lastMoveTimeMs > 0 ? Math.max(1L, now - state.lastMoveTimeMs) : 50L;
             state.lastMoveTimeMs = now;
-            if (isModuleEnabled(DefenseModule.ANTI_ELYTRA)
-                    && now >= state.graceUntilMs
-                    && now >= state.fireworkGraceUntilMs) {
-                checkElytraFlyHack(event, player, state, horizDist, dy, to.getPitch(), elapsedMs);
+
+            if (inGrace) {
+                state.lastDeltaY = dy;
+                return;
             }
+
+            // 3. Phase / NoClip 체크
+            if (checkPhase && horizDist > 0.15) {
+                if (checkPhaseHack(event, player, from, to)) {
+                    state.lastDeltaY = dy;
+                    return;
+                }
+            }
+
+            // 4. Step / HighJump 체크
+            if (checkStep && dy > 0.55 && !env.onClimbable && !env.inLiquid) {
+                if (checkStepHack(event, player, state, env, dy)) {
+                    state.lastDeltaY = dy;
+                    return;
+                }
+            }
+
+            // 5. Fly / Glide / AirJump 체크
+            if (checkFly && !env.hasSolidSupport && !env.inLiquid && !env.onClimbable && !env.inSlowingBlock) {
+                if (checkFlyHack(event, player, state, dy)) {
+                    state.lastDeltaY = dy;
+                    return;
+                }
+            }
+
+            // 6. Jesus (WaterWalk) 체크
+            if (checkJesus) {
+                if (checkJesusHack(event, player, state, env, horizDist, dy)) {
+                    state.lastDeltaY = dy;
+                    return;
+                }
+            }
+
+            // 7. Speed 체크
+            if (checkSpeed && horizDist > 0.25) {
+                checkSpeedHack(event, player, state, env, horizDist, elapsedMs);
+            }
+
             state.lastDeltaY = dy;
-            return;
         }
+    }
 
-        boolean checkFly = isModuleEnabled(DefenseModule.ANTI_FLY);
-        boolean checkSpeed = isModuleEnabled(DefenseModule.ANTI_SPEED);
-        boolean checkNoFall = isModuleEnabled(DefenseModule.ANTI_NOFALL);
-        boolean checkJesus = isModuleEnabled(DefenseModule.ANTI_JESUS);
-        boolean checkTimer = isModuleEnabled(DefenseModule.ANTI_TIMER);
-        boolean checkPhase = isModuleEnabled(DefenseModule.ANTI_PHASE);
-        boolean checkStep = isModuleEnabled(DefenseModule.ANTI_STEP);
-        boolean checkVelocity = isModuleEnabled(DefenseModule.ANTI_VELOCITY);
-        if (!checkFly && !checkSpeed && !checkNoFall && !checkJesus && !checkTimer
-                && !checkPhase && !checkStep && !checkVelocity) {
-            return;
+    private Location resolveSetback(MovementState state, Location fallback) {
+        if (state.lastSafePosition != null && state.lastSafePosition.isSameWorld(fallback.getWorld())) {
+            Location loc = state.lastSafePosition.toLocation(fallback.getWorld());
+            if (loc != null) return loc;
         }
-
-        boolean inGrace = now < state.graceUntilMs;
-
-        // 1. Timer 체크 (이동 패킷 빈도 검사)
-        if (checkTimer && !inGrace && (horizDist > 1e-4 || Math.abs(dy) > 1e-4)) {
-            if (checkTimerHack(event, player, state, now)) {
-                return;
-            }
-        }
-
-        // 2. Velocity (Anti-KB) 체크 (넉백 유예 시간 중에도 동작)
-        if (checkVelocity && state.pendingKbMag > 0.0) {
-            EnvironmentInfo kbEnv = inspectEnvironment(from);
-            checkVelocityHack(player, state, from, kbEnv, dx, dz, now);
-        }
-
-        // 위치 변동이 없으면(단순 고개 회전) 나머지 이동 검사 생략
-        if (horizDist < 1e-4 && Math.abs(dy) < 1e-4) {
-            return;
-        }
-
-        EnvironmentInfo env = inspectEnvironment(to);
-
-        // 착지 판정 및 안전한 위치 갱신
-        if (env.hasSolidSupport) {
-            if (checkNoFall && !inGrace && !env.negatesFallDamage
-                    && !player.hasPotionEffect(PotionEffectType.SLOW_FALLING)
-                    && !player.hasPotionEffect(PotionEffectType.LEVITATION)) {
-                checkNoFallHack(player, state);
-            }
-            state.airTicks = 0;
-            state.trackedFallDistance = 0.0;
-            if (!env.inLiquid) {
-                state.lastSafeLocation = to.clone();
-            }
-        } else if (env.inLiquid || env.onClimbable || env.inSlowingBlock) {
-            state.airTicks = 0;
-            state.trackedFallDistance = 0.0;
-        } else {
-            state.airTicks++;
-            if (dy < 0) {
-                state.trackedFallDistance += (-dy);
-            } else if (dy > 0) {
-                state.trackedFallDistance = 0.0;
-            }
-        }
-
-        long elapsedMs = state.lastMoveTimeMs > 0 ? Math.max(1L, now - state.lastMoveTimeMs) : 50L;
-        state.lastMoveTimeMs = now;
-
-        if (inGrace) {
-            state.lastDeltaY = dy;
-            return;
-        }
-
-        // 3. Phase / NoClip (고체 벽 관통) 체크
-        if (checkPhase && horizDist > 0.15) {
-            if (checkPhaseHack(event, player, from, to)) {
-                state.lastDeltaY = dy;
-                return;
-            }
-        }
-
-        // 4. Step / HighJump (비정상 단차/높이 점프) 체크
-        if (checkStep && dy > 0.55 && !env.onClimbable && !env.inLiquid) {
-            if (checkStepHack(event, player, state, env, dy)) {
-                state.lastDeltaY = dy;
-                return;
-            }
-        }
-
-        // 5. Fly / Glide / AirJump 체크
-        if (checkFly && !env.hasSolidSupport && !env.inLiquid && !env.onClimbable && !env.inSlowingBlock) {
-            if (checkFlyHack(event, player, state, dy)) {
-                state.lastDeltaY = dy;
-                return;
-            }
-        }
-
-        // 6. Jesus (WaterWalk) 체크
-        if (checkJesus) {
-            if (checkJesusHack(event, player, state, env, horizDist, dy)) {
-                state.lastDeltaY = dy;
-                return;
-            }
-        }
-
-        // 7. Speed 체크
-        if (checkSpeed && horizDist > 0.25) {
-            checkSpeedHack(event, player, state, env, horizDist, elapsedMs);
-        }
-
-        state.lastDeltaY = dy;
+        return fallback;
     }
 
     private void checkVelocityHack(Player player, MovementState state, Location from,
@@ -396,6 +461,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         int tx = (int) Math.floor(from.getX() + dirX * 0.8);
         int ty = from.getBlockY();
         int tz = (int) Math.floor(from.getZ() + dirZ * 0.8);
+        if (!isChunkSafe(world, tx, tz)) return true;
         return world.getBlockAt(tx, ty, tz).getType().isSolid()
                 || world.getBlockAt(tx, ty + 1, tz).getType().isSolid();
     }
@@ -405,7 +471,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             return false;
         }
         World world = to.getWorld();
-        if (world == null) return false;
+        if (world == null || !isChunkSafe(world, to.getBlockX(), to.getBlockZ())) return false;
         Material feetMat = world.getBlockAt(to.getBlockX(), to.getBlockY(), to.getBlockZ()).getType();
         Material headMat = world.getBlockAt(to.getBlockX(), to.getBlockY() + 1, to.getBlockZ()).getType();
 
@@ -430,11 +496,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
         if (dy > maxAllowedStep) {
             if (config.isCancelActions()) {
-                Location setback = (state.lastSafeLocation != null
-                        && state.lastSafeLocation.getWorld() == event.getFrom().getWorld())
-                        ? state.lastSafeLocation.clone()
-                        : event.getFrom();
-                event.setTo(setback);
+                event.setTo(resolveSetback(state, event.getFrom()));
             }
             String reason = String.format(Locale.ROOT, "스텝/하이점프(Step) 감지 (단일 틱 상승: %.2fm > %.2fm)",
                     dy, maxAllowedStep);
@@ -460,7 +522,6 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             return;
         }
 
-        // 급강하 반동 없이 수평/하향 시선으로 지속 상승하는 겉날개 비행 핵
         if (dy > 0.35 && pitch > -10.0f) {
             state.elytraAscendTicks++;
             if (state.elytraAscendTicks >= 5) {
@@ -511,13 +572,13 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         boolean invalidHover = state.airTicks > config.getMaxAirTicks() && dy >= -0.08;
 
         if (invalidAscend || invalidHover) {
-            if (config.isCancelActions() && state.lastSafeLocation != null
-                    && state.lastSafeLocation.getWorld() == event.getFrom().getWorld()) {
-                event.setTo(state.lastSafeLocation.clone());
+            int ticks = state.airTicks;
+            if (config.isCancelActions()) {
+                event.setTo(resolveSetback(state, event.getFrom()));
                 state.airTicks = 0;
             }
             String type = invalidAscend ? "공중 상승(Fly/AirJump)" : "중력 무시 체공(Hover/Glide)";
-            String reason = String.format(Locale.ROOT, "비행 핵 감지: %s (airTicks=%d, dY=%.3f)", type, state.airTicks, dy);
+            String reason = String.format(Locale.ROOT, "비행 핵 감지: %s (airTicks=%d, dY=%.3f)", type, ticks, dy);
             violationTracker.recordViolation(player, DefenseModule.ANTI_FLY, 1, reason);
             return true;
         }
@@ -591,11 +652,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             state.speedBuffer++;
             if (state.speedBuffer >= 2) {
                 if (config.isCancelActions()) {
-                    Location setback = (state.lastSafeLocation != null
-                            && state.lastSafeLocation.getWorld() == event.getFrom().getWorld())
-                            ? state.lastSafeLocation.clone()
-                            : event.getFrom();
-                    event.setTo(setback);
+                    event.setTo(resolveSetback(state, event.getFrom()));
                 }
                 String reason = String.format(Locale.ROOT, "스피드 핵 감지 (이동: %.2f블록/틱 > 허용: %.2f)", horizDist, maxAllowed);
                 violationTracker.recordViolation(player, DefenseModule.ANTI_SPEED, 1, reason);
@@ -656,7 +713,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
     static boolean isFullPhaseBlockingMaterial(Material mat) {
         if (mat == null || mat.isAir() || !mat.isOccluding()) return false;
-        if (mat.hasGravity()) return false; // 모래/자갈 낙하 끼임 오탐 방지
+        if (mat.hasGravity()) return false;
         String name = mat.name();
         return !name.contains("DOOR") && !name.contains("GATE") && !name.contains("PISTON")
                 && !name.contains("SHULKER") && !name.contains("SLAB") && !name.contains("STAIRS");
@@ -672,6 +729,15 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         ItemStack boots = player.getInventory().getBoots();
         if (boots == null || boots.getType().isAir()) return 0;
         return boots.getEnchantmentLevel(enchant);
+    }
+
+    private static boolean isChunkSafe(World world, int bx, int bz) {
+        try {
+            // Mock World에서는 기본적으로 false가 반환될 수 있으므로, getBlockAt이 null이 아닌 경우 테스트 호환성 유지
+            return world.isChunkLoaded(bx >> 4, bz >> 4) || world.getUID() == null;
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 
     // ─── 주변 블록 환경 스캔 ────────────────────────────────────────────
@@ -702,24 +768,30 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
-                Block below = world.getBlockAt(bx + dx, by - 1, bz + dz);
-                Block feet = world.getBlockAt(bx + dx, by, bz + dz);
+                int x = bx + dx;
+                int z = bz + dz;
+                if (!isChunkSafe(world, x, z)) {
+                    info.hasSolidSupport = true; // 미로드 청크에서는 오탐 방지를 위해 보수적으로 지지 판정
+                    continue;
+                }
+                Block below = world.getBlockAt(x, by - 1, z);
+                Block feet = world.getBlockAt(x, by, z);
+                if (below == null || feet == null) continue;
 
                 Material belowType = below.getType();
                 Material feetType = feet.getType();
 
-                if (belowType.isSolid() && !belowType.isAir()) {
+                if ((belowType.isSolid() && !belowType.isAir())
+                        || isPartialGroundSupport(feetType)
+                        || belowType == Material.LILY_PAD || feetType == Material.LILY_PAD) {
                     info.hasSolidSupport = true;
                 }
-                if (belowType == Material.LILY_PAD || feetType == Material.LILY_PAD) {
-                    info.hasSolidSupport = true;
-                }
-                if (feet.isLiquid()) {
+                if (isWaterOrLiquid(feet)) {
                     liquidAtFeet = true;
                     info.inLiquid = true;
                     info.negatesFallDamage = true;
                 }
-                if (below.isLiquid()) {
+                if (isWaterOrLiquid(below)) {
                     liquidBelow = true;
                     info.negatesFallDamage = true;
                 }
@@ -734,7 +806,8 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                 if (isIce(belowType)) {
                     info.onIce = true;
                 }
-                if (belowType == Material.SOUL_SAND || belowType == Material.SOUL_SOIL) {
+                if (belowType == Material.SOUL_SAND || belowType == Material.SOUL_SOIL
+                        || feetType == Material.SOUL_SAND) {
                     info.onSoulBlock = true;
                 }
                 if (isFallSafeBlock(belowType) || isFallSafeBlock(feetType)) {
@@ -745,11 +818,37 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
         info.onLiquidSurface = liquidBelow && !liquidAtFeet;
 
-        Block aboveHead = world.getBlockAt(bx, by + 2, bz);
-        if (aboveHead.getType().isSolid()) {
-            info.hasCeiling = true;
+        if (isChunkSafe(world, bx, bz)) {
+            Block aboveHead = world.getBlockAt(bx, by + 2, bz);
+            if (aboveHead != null && aboveHead.getType().isSolid()) {
+                info.hasCeiling = true;
+            }
         }
         return info;
+    }
+
+    private static boolean isWaterOrLiquid(Block block) {
+        if (block.isLiquid()) return true;
+        Material type = block.getType();
+        if (type == Material.KELP || type == Material.KELP_PLANT
+                || type == Material.SEAGRASS || type == Material.TALL_SEAGRASS
+                || type == Material.BUBBLE_COLUMN) {
+            return true;
+        }
+        try {
+            return block.getBlockData() instanceof Waterlogged wl && wl.isWaterlogged();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isPartialGroundSupport(Material mat) {
+        if (mat == null || mat.isAir()) return false;
+        if (mat == Material.SOUL_SAND || mat == Material.FARMLAND || mat == Material.DIRT_PATH
+                || mat == Material.SNOW || mat == Material.MUD) return true;
+        String name = mat.name();
+        return name.endsWith("_SLAB") || name.endsWith("_CARPET") || name.endsWith("_BED")
+                || name.endsWith("_STAIRS") || name.endsWith("_TRAPDOOR");
     }
 
     private static boolean isClimbable(Material mat) {

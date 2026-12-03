@@ -26,8 +26,9 @@ public final class GeoIpManager implements AutoCloseable {
     private final boolean blockVpn;
     private final boolean blockForeign;
     private final List<String> allowedCountries;
+    private final String apiUrlTemplate;
 
-    private static final String API_URL = "http://ip-api.com/json/%s?fields=status,countryCode,proxy,hosting";
+    private static final String DEFAULT_API_URL = "http://ip-api.com/json/%s?fields=status,countryCode,proxy,hosting";
 
     public record GeoData(boolean isVpn, String countryCode, boolean apiFailed) {}
 
@@ -40,11 +41,17 @@ public final class GeoIpManager implements AutoCloseable {
     private static final GeoData FAILURE = new GeoData(false, "XX", true);
 
     public GeoIpManager(Logger logger, boolean enabled, boolean blockVpn, boolean blockForeign, List<String> allowedCountries) {
+        this(logger, enabled, blockVpn, blockForeign, allowedCountries, DEFAULT_API_URL);
+    }
+
+    public GeoIpManager(Logger logger, boolean enabled, boolean blockVpn, boolean blockForeign,
+                        List<String> allowedCountries, String apiUrlTemplate) {
         this.logger = logger;
         this.enabled = enabled;
         this.blockVpn = blockVpn;
         this.blockForeign = blockForeign;
-        this.allowedCountries = List.copyOf(allowedCountries);
+        this.allowedCountries = allowedCountries != null ? List.copyOf(allowedCountries) : List.of();
+        this.apiUrlTemplate = (apiUrlTemplate != null && !apiUrlTemplate.isBlank()) ? apiUrlTemplate : DEFAULT_API_URL;
 
         this.geoCache = Caffeine.newBuilder()
                 .expireAfter(new com.github.benmanes.caffeine.cache.Expiry<String, GeoData>() {
@@ -102,7 +109,7 @@ public final class GeoIpManager implements AutoCloseable {
         HttpURLConnection conn = null;
         try {
             if (!reserveRequest()) return FAILURE;
-            URL url = java.net.URI.create(String.format(API_URL, ip)).toURL();
+            URL url = java.net.URI.create(String.format(apiUrlTemplate, ip)).toURL();
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(800);
@@ -111,7 +118,12 @@ public final class GeoIpManager implements AutoCloseable {
             conn.setRequestProperty("User-Agent", "L7DefensePlugin/1.4");
             int status = conn.getResponseCode();
             if (status == 429) cooldownUntil = System.nanoTime() + TimeUnit.MINUTES.toNanos(1);
-            if (status != 200) return FAILURE;
+            if (status != 200) {
+                try (InputStream err = conn.getErrorStream()) {
+                    if (err != null) readResponse(err);
+                } catch (Exception ignored) {}
+                return FAILURE;
+            }
             try (InputStream in = conn.getInputStream()) {
                 byte[] bytes = readResponse(in);
                 if (bytes.length > 4096) return FAILURE;
@@ -119,7 +131,6 @@ public final class GeoIpManager implements AutoCloseable {
             }
         } catch (Exception e) {
             logger.fine("[GeoIP] API error: " + e.getMessage());
-            logger.fine("[Anti-VPN] API error: " + e.getMessage());
             return FAILURE;
         } finally {
             if (conn != null) conn.disconnect();

@@ -19,21 +19,24 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
+import java.util.stream.Stream;
 
 /**
  * 안티치트 및 보안 위반 로그 영구 저장(JSONL) + 인게임 빠른 조회 매니저.
  * <p>
- * 메인 스레드 I/O 블로킹을 방지하기 위해 단일 데몬 스레드에서 파일에 비동기 기록하며,
+ * 메인 스레드 I/O 블로킹 및 OOM을 방지하기 위해 크기 제한(4,096건) 단일 데몬 스레드 풀에서 비동기 기록하며,
  * 최근 500건의 로그를 메모리 링 버퍼에 유지하여 {@code /l7def logs} 명령으로 즉시 조회할 수 있습니다.
  */
 public final class ViolationLogManager implements AutoCloseable {
 
     private static final int MAX_MEMORY_ENTRIES = 500;
-    private static final long MAX_FILE_BYTES = 5L * 1024L * 1024L; // 5MB 로테이션
+    private static final int MAX_QUEUE_CAPACITY = 4096;
+    private static final long DEFAULT_MAX_FILE_BYTES = 5L * 1024L * 1024L; // 5MB 로테이션
     private static final DateTimeFormatter TIME_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
 
@@ -50,20 +53,32 @@ public final class ViolationLogManager implements AutoCloseable {
     private final Logger logger;
     private final Path logFile;
     private final boolean enabled;
+    private final long maxFileBytes;
     private final Gson gson = new Gson();
     private final Deque<LogEntry> ringBuffer = new ArrayDeque<>(MAX_MEMORY_ENTRIES);
-    private final ExecutorService writerExecutor;
+    private final ThreadPoolExecutor writerExecutor;
     private volatile boolean closed = false;
 
     public ViolationLogManager(Logger logger, Path dataFolder, boolean enabled) {
+        this(logger, dataFolder, enabled, DEFAULT_MAX_FILE_BYTES);
+    }
+
+    public ViolationLogManager(Logger logger, Path dataFolder, boolean enabled, long maxFileBytes) {
         this.logger = logger;
         this.enabled = enabled;
+        this.maxFileBytes = Math.max(1024L, maxFileBytes);
         this.logFile = dataFolder != null ? dataFolder.resolve("logs").resolve("violations.jsonl") : null;
-        this.writerExecutor = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "Aegis-L7-ViolationLogger");
-            t.setDaemon(true);
-            return t;
-        });
+        this.writerExecutor = (enabled && this.logFile != null)
+                ? new ThreadPoolExecutor(
+                        1, 1, 0L, TimeUnit.MILLISECONDS,
+                        new ArrayBlockingQueue<>(MAX_QUEUE_CAPACITY),
+                        r -> {
+                            Thread t = new Thread(r, "Aegis-L7-ViolationLogger");
+                            t.setDaemon(true);
+                            return t;
+                        },
+                        new ThreadPoolExecutor.DiscardPolicy())
+                : null;
 
         if (enabled && logFile != null) {
             loadExistingTail();
@@ -91,9 +106,13 @@ public final class ViolationLogManager implements AutoCloseable {
             ringBuffer.addLast(entry);
         }
 
-        if (logFile != null) {
+        if (writerExecutor != null && !closed) {
             String jsonLine = gson.toJson(entry);
-            writerExecutor.submit(() -> appendLine(jsonLine));
+            try {
+                writerExecutor.execute(() -> appendLine(jsonLine));
+            } catch (RejectedExecutionException ignored) {
+                // 종료 경쟁 상태 또는 대기열 포화 시 안전하게 드롭
+            }
         }
     }
 
@@ -128,18 +147,28 @@ public final class ViolationLogManager implements AutoCloseable {
         return logFile;
     }
 
+    public boolean isEnabled() {
+        return enabled && !closed;
+    }
+
     private void loadExistingTail() {
         if (!Files.exists(logFile)) return;
-        try {
-            List<String> lines = Files.readAllLines(logFile, StandardCharsets.UTF_8);
-            int start = Math.max(0, lines.size() - MAX_MEMORY_ENTRIES);
+        Deque<String> tail = new ArrayDeque<>(MAX_MEMORY_ENTRIES);
+        try (Stream<String> lines = Files.lines(logFile, StandardCharsets.UTF_8)) {
+            lines.forEach(line -> {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty()) return;
+                if (tail.size() >= MAX_MEMORY_ENTRIES) {
+                    tail.pollFirst();
+                }
+                tail.addLast(trimmed);
+            });
             synchronized (ringBuffer) {
-                for (int i = start; i < lines.size(); i++) {
-                    String line = lines.get(i).trim();
-                    if (line.isEmpty()) continue;
+                for (String line : tail) {
                     try {
                         LogEntry parsed = gson.fromJson(line, LogEntry.class);
                         if (parsed != null && parsed.player() != null) {
+                            if (ringBuffer.size() >= MAX_MEMORY_ENTRIES) ringBuffer.pollFirst();
                             ringBuffer.addLast(parsed);
                         }
                     } catch (Exception ignored) {}
@@ -158,7 +187,7 @@ public final class ViolationLogManager implements AutoCloseable {
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            if (Files.exists(logFile) && Files.size(logFile) >= MAX_FILE_BYTES) {
+            if (Files.exists(logFile) && Files.size(logFile) >= maxFileBytes) {
                 Path backup = logFile.resolveSibling("violations.jsonl.old");
                 Files.move(logFile, backup, StandardCopyOption.REPLACE_EXISTING);
             }
@@ -178,11 +207,16 @@ public final class ViolationLogManager implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
-        writerExecutor.shutdown();
-        try {
-            writerExecutor.awaitTermination(3, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        if (writerExecutor != null) {
+            writerExecutor.shutdown();
+            try {
+                if (!writerExecutor.awaitTermination(3, TimeUnit.SECONDS)) {
+                    writerExecutor.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                writerExecutor.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
         }
     }
 }

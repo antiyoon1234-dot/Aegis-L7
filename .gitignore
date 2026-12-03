@@ -4,7 +4,9 @@ build/*
 !build/libs/
 !build/libs/*.jar
 
-# IDE files
+# IDE & agent workspace files
 .idea/
 *.iml
 .vscode/
+.agents/
+PROJECT.md

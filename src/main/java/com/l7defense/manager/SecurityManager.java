@@ -241,6 +241,14 @@ public class SecurityManager {
         com.l7defense.module.PenaltyAction action = moduleManager.getPenalty(module);
         String ip = IpUtils.normalize(event.getAddress().getHostAddress());
         String name = event.getName() != null ? event.getName() : "unknown";
+        String uuid = event.getUniqueId() != null ? event.getUniqueId().toString() : "";
+
+        if (violationLogManager != null) {
+            violationLogManager.logViolation(name, uuid, ip, module, action, reason);
+        }
+        if (discordWebhookManager != null) {
+            discordWebhookManager.notifyViolation(name, ip, module, action, reason);
+        }
 
         if (action == com.l7defense.module.PenaltyAction.BAN) {
             blockIp(ip, reason);
@@ -382,6 +390,9 @@ public class SecurityManager {
         connectionAttempts.invalidate(ip);
         pingAttempts.invalidate(ip);
         suspiciousNameCounter.invalidate(ip);
+        captchaRetryGranted.invalidate(ip);
+        pendingVerification.asMap().keySet().removeIf(k -> ip.equals(k.ip));
+        captchaRetries.asMap().keySet().removeIf(k -> ip.equals(k.ip));
 
         if (wasBlocked && redisManager != null) redisManager.publishUnblock(ip);
         if (firewallManager != null) {
@@ -591,8 +602,29 @@ public class SecurityManager {
         });
     }
 
+    public record RuntimeSnapshot(java.util.Set<String> blockedIps, java.util.Set<UUID> verifiedPlayers) {}
+
+    public RuntimeSnapshot exportSnapshot() {
+        blockedIps.cleanUp();
+        verifiedPlayers.cleanUp();
+        return new RuntimeSnapshot(
+                java.util.Set.copyOf(blockedIps.asMap().keySet()),
+                java.util.Set.copyOf(verifiedPlayers.asMap().keySet())
+        );
+    }
+
+    public void importSnapshot(RuntimeSnapshot snapshot) {
+        if (snapshot == null || closed) return;
+        for (String ip : snapshot.blockedIps()) {
+            if (IpUtils.isLiteral(ip)) blockedIps.put(ip, Boolean.TRUE);
+        }
+        for (UUID id : snapshot.verifiedPlayers()) {
+            if (id != null) verifiedPlayers.put(id, Boolean.TRUE);
+        }
+    }
+
     public int getAttackThreshold() { return attackThreshold; }
     public int getDenialThreshold() { return denialThreshold; }
     public int getAttackWindowSeconds() { return attackWindowSeconds; }
-    public long getBlockedCount() { return blockedIps.estimatedSize(); }
+    public long getBlockedCount() { blockedIps.cleanUp(); return blockedIps.estimatedSize(); }
 }

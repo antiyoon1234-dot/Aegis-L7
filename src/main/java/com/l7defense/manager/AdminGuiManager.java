@@ -208,13 +208,12 @@ public class AdminGuiManager implements Listener, AutoCloseable {
             return;
         }
 
-        String displayName = clicked.getItemMeta().getDisplayName();
-        if (displayName == null) return;
-        // 모듈 이름 파싱 ("§a§l[ON] §fPING" -> "PING")
-        String moduleId = displayName.replaceAll("§[0-9a-fk-or]", "").replace("[ON] ", "").replace("[OFF] ", "").trim();
-
-        DefenseModule module = DefenseModule.fromId(moduleId.toLowerCase(java.util.Locale.ROOT));
-        if (module == null) return;
+        // 슬롯 인덱스 기반 직접 모듈 매핑 (표시 이름 색상코드 파싱 오류 원천 방지)
+        if (rawSlot < 18 || rawSlot >= 18 + PAGE_SIZE) return;
+        int moduleIndex = holder.getPage() * PAGE_SIZE + (rawSlot - 18);
+        DefenseModule[] all = DefenseModule.values();
+        if (moduleIndex < 0 || moduleIndex >= all.length) return;
+        DefenseModule module = all[moduleIndex];
 
         ModuleConfigManager configManager = securityManager.getModuleManager();
 

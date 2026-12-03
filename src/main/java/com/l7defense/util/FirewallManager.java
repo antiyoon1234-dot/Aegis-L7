@@ -24,6 +24,7 @@ public final class FirewallManager implements AutoCloseable {
         volatile long expires;
         boolean applied;
         long retryAfter;
+        int failedUnblocks;
         Rule(String ip, Commands commands, long expires) { this.ip = ip; this.commands = commands; this.expires = expires; }
     }
     private final Logger logger;
@@ -44,6 +45,8 @@ public final class FirewallManager implements AutoCloseable {
         worker.start();
     }
 
+    public boolean isClosed() { return closed; }
+
     public synchronized void updateConfiguration(boolean enabled, String block, String unblock) {
         commands = new Commands(enabled, block == null ? "" : block, unblock == null ? "" : unblock);
         if (!enabled) rules.values().forEach(rule -> rule.expires = 0);
@@ -58,9 +61,12 @@ public final class FirewallManager implements AutoCloseable {
             return;
         }
         Rule existing = rules.get(ip);
-        if (existing != null) existing.expires = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(durationMillis);
-        else if (rules.size() < MAX_RULES) rules.put(ip, new Rule(ip, config, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(durationMillis)));
-        else warnCapacity("[방화벽] 대기/활성 규칙 한도 초과. 플러그인 IP 차단은 유지됩니다.");
+        if (existing != null) {
+            existing.expires = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(durationMillis);
+            existing.failedUnblocks = 0;
+        } else if (rules.size() < MAX_RULES) {
+            rules.put(ip, new Rule(ip, config, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(durationMillis)));
+        } else warnCapacity("[방화벽] 대기/활성 규칙 한도 초과. 플러그인 IP 차단은 유지됩니다.");
         synchronized (wakeup) { wakeup.notifyAll(); }
     }
 
@@ -86,8 +92,17 @@ public final class FirewallManager implements AutoCloseable {
                 boolean desired = !closed && rule.expires > System.nanoTime();
                 if (desired != rule.applied && System.nanoTime() >= rule.retryAfter) {
                     String command = (desired ? rule.commands.block : rule.commands.unblock).replace("{ip}", rule.ip);
-                    if (execute(command)) rule.applied = desired;
-                    else rule.retryAfter = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    if (execute(command)) {
+                        rule.applied = desired;
+                        rule.failedUnblocks = 0;
+                    } else {
+                        if (!desired && ++rule.failedUnblocks >= 5) {
+                            logger.warning("[방화벽] IP " + rule.ip + " 해제 5회 연속 실패로 추적 목록에서 제거합니다.");
+                            rule.applied = false;
+                        } else {
+                            rule.retryAfter = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                        }
+                    }
                 }
                 // 판정과 제거 사이에 들어온 새 차단 요청은 보존합니다.
                 synchronized (this) {

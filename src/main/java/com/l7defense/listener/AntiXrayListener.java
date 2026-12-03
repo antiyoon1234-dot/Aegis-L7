@@ -244,7 +244,21 @@ public class AntiXrayListener implements Listener, AutoCloseable {
         return block.getWorld().getName() + ":" + block.getX() + ":" + block.getY() + ":" + block.getZ();
     }
 
-    @EventHandler
+    @EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
+    public void onPlayerChangedWorld(org.bukkit.event.player.PlayerChangedWorldEvent event) {
+        if (packetAntiXrayManager != null && event.getPlayer() != null) {
+            packetAntiXrayManager.onPlayerChangedWorld(event.getPlayer());
+        }
+    }
+
+    @EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
+    public void onWorldUnload(org.bukkit.event.world.WorldUnloadEvent event) {
+        if (packetAntiXrayManager != null && event.getWorld() != null) {
+            packetAntiXrayManager.onWorldUnload(event.getWorld().getName());
+        }
+    }
+
+    @EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
     public void onPlayerQuit(PlayerQuitEvent event) {
         miningHistory.remove(event.getPlayer().getUniqueId());
         alertCooldown.invalidate(event.getPlayer().getUniqueId());

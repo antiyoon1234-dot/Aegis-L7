@@ -5,7 +5,9 @@ import com.l7defense.module.DefenseModule;
 import org.bukkit.FluidCollisionMode;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -26,27 +28,33 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 /**
  * 전투 계열 안티치트 리스너.
- * <ul>
- *   <li>{@link DefenseModule#ANTI_REACH}: 공격 사거리 초과(Reach) 감지 및 타격 취소</li>
- *   <li>{@link DefenseModule#ANTI_KILLAURA}: 시야각 밖 타격(Angle/FOV), 벽 너머 타격(WallHit), 다중 동시 타격(MultiAura) 감지 및 취소</li>
- * </ul>
+ * - ANTI_REACH: 핑 보정 포함 히트박스 최단거리 Reach 검사
+ * - ANTI_CRITICALS: 저천장/카펫/거미줄/계단 예외를 반영한 Packet Criticals 검사
+ * - ANTI_KILLAURA: 시야각(FOV), 5-포인트 벽 관통(WallHit), MultiAura 검사
  */
 public final class CombatAntiCheatListener implements Listener, AutoCloseable {
 
     private final SecurityManager securityManager;
     private final ViolationTracker violationTracker;
     private final AntiCheatConfig config;
+    private final LongSupplier clock;
 
     private record AttackRecord(long timestampMs, UUID targetId) {}
     private final Map<UUID, Deque<AttackRecord>> recentAttacks = new ConcurrentHashMap<>();
 
     public CombatAntiCheatListener(SecurityManager securityManager, ViolationTracker violationTracker) {
+        this(securityManager, violationTracker, System::currentTimeMillis);
+    }
+
+    public CombatAntiCheatListener(SecurityManager securityManager, ViolationTracker violationTracker, LongSupplier clock) {
         this.securityManager = securityManager;
         this.violationTracker = violationTracker;
         this.config = violationTracker.getConfig();
+        this.clock = clock != null ? clock : System::currentTimeMillis;
     }
 
     private boolean isModuleEnabled(DefenseModule module) {
@@ -55,7 +63,7 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
     }
 
     private boolean isExempt(Player player) {
-        if (player == null) return true;
+        if (player == null || !player.isOnline()) return true;
         if (player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return true;
         GameMode gm = player.getGameMode();
         return gm == GameMode.CREATIVE || gm == GameMode.SPECTATOR || player.isDead();
@@ -63,7 +71,6 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onEntityDamageByEntity(EntityDamageByEntityEvent event) {
-        // 순수 근접 직접 타격만 검사 (활/삼지창/휩쓸기 공격/가시/폭발 등 오탐 방지)
         if (event.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK) return;
         if (!(event.getDamager() instanceof Player attacker)) return;
         if (isExempt(attacker)) return;
@@ -99,7 +106,7 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
             }
         }
 
-        // 2. Packet Criticals 검사 (지면 바로 위에서 미세 낙하 패킷으로 강제 크리티컬 유도)
+        // 2. Packet Criticals 검사
         if (checkCrits && isSuspiciousPacketCritical(attacker)) {
             if (config.isCancelActions()) {
                 event.setCancelled(true);
@@ -112,7 +119,6 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
 
         // 3. KillAura 검사 (시야각 / 벽 타격 / MultiAura)
         if (checkAura) {
-            // 3-A. 시야각(FOV) 검사
             if (distance > 1.2) {
                 double angleDeg = angleBetweenDegrees(eye.getDirection(), closestPoint.clone().subtract(eyeVec));
                 if (angleDeg > config.getMaxAttackAngleDegrees()) {
@@ -126,7 +132,6 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
                 }
             }
 
-            // 3-B. 벽 너머 타격(WallHit) 검사
             if (distance > 1.3 && isBlockedByOccludingWall(eye, box)) {
                 if (config.isCancelActions()) {
                     event.setCancelled(true);
@@ -136,8 +141,7 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
                 return;
             }
 
-            // 3-C. 다중 엔티티 동시 타격(MultiAura) 검사
-            if (checkMultiAura(attacker.getUniqueId(), target.getUniqueId(), System.currentTimeMillis())) {
+            if (checkMultiAura(attacker.getUniqueId(), target.getUniqueId(), clock.getAsLong())) {
                 if (config.isCancelActions()) {
                     event.setCancelled(true);
                 }
@@ -153,7 +157,6 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
             return false;
         }
         float fallDist = attacker.getFallDistance();
-        // 바닐라 크리티컬 조건은 fallDistance > 0 이며, 패킷 크리티컬은 0.0001~0.11 사이의 극미세 낙하를 지면 바로 위에서 전송
         if (fallDist <= 0.0f || fallDist >= 0.12f) {
             return false;
         }
@@ -161,9 +164,25 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
         if (loc == null || loc.getWorld() == null) return false;
         double yFrac = loc.getY() - Math.floor(loc.getY());
         if (yFrac > 0.08) return false;
-        var below = loc.getWorld().getBlockAt(loc.getBlockX(), loc.getBlockY() - 1, loc.getBlockZ());
-        var atFeet = loc.getWorld().getBlockAt(loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
-        return below.getType().isSolid() && !atFeet.isLiquid() && !below.isLiquid();
+
+        World world = loc.getWorld();
+        int bx = loc.getBlockX(), by = loc.getBlockY(), bz = loc.getBlockZ();
+        Block below = world.getBlockAt(bx, by - 1, bz);
+        Block atFeet = world.getBlockAt(bx, by, bz);
+        Block aboveHead = world.getBlockAt(bx, by + 2, bz);
+        if (below == null || atFeet == null) return false;
+
+        // 저천장 머리 부딪힘 점프 / 카펫·거미줄·슬라임·반블록·계단 위에서는 오탐 방지
+        if (aboveHead != null && aboveHead.getType().isSolid()) return false;
+        Material feetMat = atFeet.getType();
+        Material belowMat = below.getType();
+        if (feetMat == Material.COBWEB || feetMat.name().endsWith("_CARPET")
+                || belowMat == Material.SLIME_BLOCK || belowMat == Material.SOUL_SAND
+                || belowMat.name().endsWith("_SLAB") || belowMat.name().endsWith("_STAIRS")) {
+            return false;
+        }
+
+        return belowMat.isSolid() && !atFeet.isLiquid() && !below.isLiquid();
     }
 
     boolean checkMultiAura(UUID attackerId, UUID targetId, long nowMs) {
@@ -196,11 +215,15 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
         double minY = box.getMinY();
         double maxY = box.getMaxY();
         double height = Math.max(0.2, maxY - minY);
+        double halfX = Math.max(0.1, (box.getMaxX() - box.getMinX()) * 0.35);
+        double halfZ = Math.max(0.1, (box.getMaxZ() - box.getMinZ()) * 0.35);
 
         Vector[] samplePoints = new Vector[] {
                 new Vector(cx, minY + height * 0.5, cz),
                 new Vector(cx, minY + height * 0.85, cz),
-                new Vector(cx, minY + height * 0.15, cz)
+                new Vector(cx, minY + height * 0.15, cz),
+                new Vector(cx + halfX, minY + height * 0.5, cz + halfZ),
+                new Vector(cx - halfX, minY + height * 0.5, cz - halfZ)
         };
 
         Vector eyeVec = eye.toVector();
@@ -211,15 +234,12 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
             RayTraceResult result = world.rayTraceBlocks(
                     eye, dir.normalize(), dist - 0.35, FluidCollisionMode.NEVER, true
             );
-            // 하나라도 막히지 않거나 비-불투명 블록(울타리/유리/반블록 등)이면 정상 시야로 간주
             if (result == null || result.getHitBlock() == null || !result.getHitBlock().getType().isOccluding()) {
                 return false;
             }
         }
         return true;
     }
-
-    // ─── 순수 기하학 헬퍼 (단위 테스트 가능) ─────────────────────────────
 
     static Vector closestPointOnBox(Vector point, BoundingBox box, double expand) {
         if (box == null) return point.clone();
@@ -246,7 +266,7 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
         return Math.toDegrees(Math.acos(dot));
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         if (event.getPlayer() != null) {
             recentAttacks.remove(event.getPlayer().getUniqueId());

@@ -29,8 +29,8 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
     private final Plugin plugin;
     private final org.bukkit.scheduler.BukkitTask spawnTask;
 
-    // 허니팟 가짜 엔티티 UUID 추적 (스레드 세이프)
-    private final Set<UUID> honeypotEntities = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    // 허니팟 가짜 엔티티 UUID -> 소유자(대상 플레이어) UUID (교차 플레이어 오탐 방지)
+    private final Map<UUID, UUID> honeypotOwners = new java.util.concurrent.ConcurrentHashMap<>();
 
     // 최근 전투에 참여한 플레이어 타임스탬프 (전투 중인 유저에게만 허니팟 배치)
     private final Map<UUID, Long> lastCombatTime = new java.util.concurrent.ConcurrentHashMap<>();
@@ -58,8 +58,7 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
 
         long now = System.currentTimeMillis();
         for (Player p : Bukkit.getOnlinePlayers()) {
-            if (p.hasPermission("l7defense.admin") || p.isDead() || !p.isValid()) continue;
-            // 최근 5초 내 전투(엔티티 타격) 기록이 있는 유저만 검사하여 평화로운 채광/건축 유저 방해 방지
+            if (p.hasPermission("l7defense.admin") || p.hasPermission("l7defense.bypass.anticheat") || p.isDead() || !p.isValid()) continue;
             Long lastCombat = lastCombatTime.get(p.getUniqueId());
             if (lastCombat == null || now - lastCombat > 5000L) continue;
             if (Math.random() < 0.25) {
@@ -70,7 +69,6 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
 
     private void spawnHoneypot(Player target) {
         if (!target.isOnline() || target.isDead() || target.getWorld() == null) return;
-        // 플레이어 등 뒤(시야 정반대 2.5블록 뒤)의 빈 공간에만 소환하여 벽/천장 끼임 및 정상 타격 오탐 방지
         Vector backDir = target.getLocation().getDirection().setY(0);
         if (backDir.lengthSquared() < 1e-4) return;
         backDir.normalize().multiply(-2.5);
@@ -79,6 +77,7 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
         if (!loc.getWorld().isChunkLoaded(loc.getBlockX() >> 4, loc.getBlockZ() >> 4)) return;
         if (!loc.getBlock().getType().isAir() || !loc.clone().add(0, -1, 0).getBlock().getType().isAir()) return;
 
+        UUID targetId = target.getUniqueId();
         target.getWorld().spawn(loc, Bat.class, bat -> {
             bat.setPersistent(false);
             bat.setInvisible(true);
@@ -90,20 +89,25 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
             bat.setCollidable(false);
             bat.setCustomName("L7_HONEYPOT");
             bat.setCustomNameVisible(false);
+            try {
+                bat.setVisibleByDefault(false);
+                target.showEntity(plugin, bat);
+            } catch (Throwable ignored) {}
 
-            honeypotEntities.add(bat.getUniqueId());
+            UUID batId = bat.getUniqueId();
+            honeypotOwners.put(batId, targetId);
 
             // 2틱(0.1초) 뒤에 바로 삭제
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
                 if (bat.isValid()) bat.remove();
-                honeypotEntities.remove(bat.getUniqueId());
+                honeypotOwners.remove(batId);
             }, 2L);
         });
     }
 
     @EventHandler
     public void onAnyEntityDamage(org.bukkit.event.entity.EntityDamageEvent event) {
-        if (honeypotEntities.contains(event.getEntity().getUniqueId())) {
+        if (honeypotOwners.containsKey(event.getEntity().getUniqueId())) {
             event.setCancelled(true);
         }
     }
@@ -111,10 +115,11 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
     @EventHandler
     public void onEntityDamage(EntityDamageByEntityEvent event) {
         if (event.getDamager() instanceof Player damager) {
-            if (honeypotEntities.contains(event.getEntity().getUniqueId())) {
+            UUID ownerId = honeypotOwners.get(event.getEntity().getUniqueId());
+            if (ownerId != null) {
                 event.setCancelled(true);
+                if (!ownerId.equals(damager.getUniqueId())) return;
                 if (securityManager.getModuleManager() == null || !securityManager.getModuleManager().isEnabled(DefenseModule.HONEYPOT)) return;
-                // 등 뒤에 있는 허니팟을 실제로 보지 않고 타격했는지 각도 검증 (내적 < 0.25)
                 Vector look = damager.getEyeLocation().getDirection().normalize();
                 Vector toTarget = event.getEntity().getLocation().toVector().subtract(damager.getEyeLocation().toVector());
                 if (toTarget.lengthSquared() > 0.01 && look.dot(toTarget.normalize()) < 0.25) {
@@ -122,7 +127,7 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
                 }
                 return;
             }
-            if (!damager.hasPermission("l7defense.admin")) {
+            if (!damager.hasPermission("l7defense.admin") && !damager.hasPermission("l7defense.bypass.anticheat")) {
                 lastCombatTime.put(damager.getUniqueId(), System.currentTimeMillis());
             }
         }
@@ -148,7 +153,7 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
         Long cooldown = macroCooldown.get(uuid);
         if (cooldown != null && now < cooldown) return;
 
-        Deque<Long> clicks = clickHistory.computeIfAbsent(uuid, k -> new java.util.concurrent.ConcurrentLinkedDeque<>());
+        Deque<Long> clicks = clickHistory.computeIfAbsent(uuid, k -> new ArrayDeque<>());
         synchronized (clicks) {
             // 2초 이상 지난 클릭 기록 제거
             while (!clicks.isEmpty() && now - clicks.peekFirst() > 2000L) {
@@ -227,11 +232,11 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
 
     @Override public void close() {
         spawnTask.cancel();
-        for (UUID id : honeypotEntities) {
+        for (UUID id : honeypotOwners.keySet()) {
             var entity = Bukkit.getEntity(id);
             if (entity != null) entity.remove();
         }
-        honeypotEntities.clear();
+        honeypotOwners.clear();
         clickHistory.clear();
         lastCombatTime.clear();
         macroCooldown.clear();

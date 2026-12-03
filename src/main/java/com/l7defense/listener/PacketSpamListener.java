@@ -29,7 +29,7 @@ public final class PacketSpamListener implements Listener, AutoCloseable {
     private final int maxActionsPerSecond;
 
     // 1초 단위로 플레이어의 행동 횟수를 캐싱
-    private final Cache<String, AtomicInteger> actionCache;
+    private final Cache<java.util.UUID, AtomicInteger> actionCache;
 
     public PacketSpamListener(SecurityManager securityManager, boolean enabled, int maxActionsPerSecond) {
         this.securityManager = securityManager;
@@ -47,7 +47,7 @@ public final class PacketSpamListener implements Listener, AutoCloseable {
         boolean isSpamEnabled = securityManager.getModuleManager() != null ? securityManager.getModuleManager().isEnabled(com.l7defense.module.DefenseModule.PACKET_SPAM) : enabled;
         if (!isSpamEnabled || player.hasPermission("l7defense.admin")) return false;
 
-        AtomicInteger count = actionCache.get(player.getUniqueId().toString(), k -> new AtomicInteger(0));
+        AtomicInteger count = actionCache.get(player.getUniqueId(), k -> new AtomicInteger(0));
         if (count != null) {
             int current = count.incrementAndGet();
             if (current > maxActionsPerSecond) {
@@ -80,9 +80,9 @@ public final class PacketSpamListener implements Listener, AutoCloseable {
         }
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerQuit(PlayerQuitEvent event) {
-        actionCache.invalidate(event.getPlayer().getUniqueId().toString());
+        actionCache.invalidate(event.getPlayer().getUniqueId());
     }
 
     @Override

@@ -286,7 +286,7 @@ anti-cheat:
     # 중력 무시 체공(Hover/Glide) 판정 기준 공중 틱 수
     max-air-ticks: 14
     # 점프 이후 공중 상승 허용 틱 수
-    max-air-ascend-ticks: 4
+    max-air-ascend-ticks: 6
     # 기본 최대 수평 이동 속도 (블록/틱, 신속/얼음/영혼가속/지연은 자동 보정)
     base-max-horizontal-speed: 0.78
     # 수상 보행(Jesus) 판정 연속 틱 수

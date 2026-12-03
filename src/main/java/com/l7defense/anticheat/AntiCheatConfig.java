@@ -8,7 +8,7 @@ import java.util.Map;
 
 /**
  * 종합 안티치트 설정값 보관 클래스.
- * config.yml의 anti-cheat 섹션에서 로드되며, 누락 시 안전한 기본값을 사용합니다.
+ * config.yml의 anti-cheat 섹션에서 로드되며, NaN/Infinity 및 범위 밖 값에 대해 안전한 기본값을 적용합니다.
  */
 public final class AntiCheatConfig {
 
@@ -76,21 +76,21 @@ public final class AntiCheatConfig {
         this.penaltyCooldownMs = Math.max(500L, penaltyCooldownMs);
         this.maxAirTicks = Math.max(6, maxAirTicks);
         this.maxAirAscendTicks = Math.max(2, maxAirAscendTicks);
-        this.baseMaxHorizontalSpeed = Math.max(0.45, baseMaxHorizontalSpeed);
+        this.baseMaxHorizontalSpeed = Math.max(0.45, finiteOr(baseMaxHorizontalSpeed, 0.78));
         this.jesusTicksThreshold = Math.max(3, jesusTicksThreshold);
         this.maxMovePacketsPerSec = Math.max(22, maxMovePacketsPerSec);
-        this.maxStepHeight = Math.max(0.55, maxStepHeight);
-        this.maxElytraHorizontalSpeed = Math.max(1.5, maxElytraHorizontalSpeed);
-        this.velocityMinRatio = Math.max(0.05, Math.min(0.6, velocityMinRatio));
-        this.maxReach = Math.max(3.1, maxReach);
-        this.reachPingCompensationPerMs = Math.max(0.0, reachPingCompensationPerMs);
-        this.maxAttackAngleDegrees = Math.max(45.0, Math.min(180.0, maxAttackAngleDegrees));
+        this.maxStepHeight = Math.max(0.55, finiteOr(maxStepHeight, 0.65));
+        this.maxElytraHorizontalSpeed = Math.max(1.5, finiteOr(maxElytraHorizontalSpeed, 2.15));
+        this.velocityMinRatio = Math.max(0.05, Math.min(0.6, finiteOr(velocityMinRatio, 0.15)));
+        this.maxReach = Math.max(3.1, finiteOr(maxReach, 3.45));
+        this.reachPingCompensationPerMs = Math.max(0.0, finiteOr(reachPingCompensationPerMs, 0.0025));
+        this.maxAttackAngleDegrees = Math.max(45.0, Math.min(180.0, finiteOr(maxAttackAngleDegrees, 75.0)));
         this.multiAuraWindowMs = Math.max(50L, multiAuraWindowMs);
         this.multiAuraMaxTargets = Math.max(2, multiAuraMaxTargets);
-        this.fastBreakTolerance = Math.max(0.3, Math.min(1.0, fastBreakTolerance));
-        this.maxBlockReach = Math.max(4.5, maxBlockReach);
+        this.fastBreakTolerance = Math.max(0.3, Math.min(1.0, finiteOr(fastBreakTolerance, 0.65)));
+        this.maxBlockReach = Math.max(4.5, finiteOr(maxBlockReach, 5.6));
         this.maxHardBreaksPerSec = Math.max(5, maxHardBreaksPerSec);
-        this.scaffoldMaxPitch = Math.max(0.0f, Math.min(80.0f, scaffoldMaxPitch));
+        this.scaffoldMaxPitch = (float) Math.max(0.0, Math.min(80.0, finiteOr(scaffoldMaxPitch, 30.0)));
         this.scaffoldMaxBridgePerSec = Math.max(4, scaffoldMaxBridgePerSec);
         this.minFoodConsumeMs = Math.max(400L, minFoodConsumeMs);
         this.minFullBowDrawMs = Math.max(300L, minFullBowDrawMs);
@@ -101,11 +101,15 @@ public final class AntiCheatConfig {
         }
     }
 
+    private static double finiteOr(double value, double fallback) {
+        return Double.isFinite(value) ? value : fallback;
+    }
+
     public static AntiCheatConfig defaults() {
         Map<DefenseModule, Integer> thresholds = defaultThresholds();
         return new AntiCheatConfig(
                 true, 60, 5000L,
-                14, 4, 0.78, 6, 26,
+                14, 6, 0.78, 6, 26,
                 0.65, 2.15, 0.15,
                 3.45, 0.0025, 75.0, 150L, 3,
                 0.65, 5.6, 14, 30.0f, 10,
@@ -127,7 +131,7 @@ public final class AntiCheatConfig {
                 config.getInt("anti-cheat.vl-decay-seconds", 60),
                 config.getLong("anti-cheat.penalty-cooldown-ms", 5000L),
                 config.getInt("anti-cheat.movement.max-air-ticks", 14),
-                config.getInt("anti-cheat.movement.max-air-ascend-ticks", 4),
+                config.getInt("anti-cheat.movement.max-air-ascend-ticks", 6),
                 config.getDouble("anti-cheat.movement.base-max-horizontal-speed", 0.78),
                 config.getInt("anti-cheat.movement.jesus-ticks-threshold", 6),
                 config.getInt("anti-cheat.movement.max-move-packets-per-sec", 26),

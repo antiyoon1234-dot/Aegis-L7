@@ -85,17 +85,18 @@ public final class ResourcePackVerifier implements Listener, AutoCloseable {
 
             // 15초 내에 수락/적용 완료 응답이 없으면 킥 (타임아웃)
             // 느린 다운로드를 고려해 현재 구현은 60초까지 기다립니다.
-            tasks.later(player, "timeout", 20L * 60L, () -> {
-                if (pendingVerifications.remove(player.getUniqueId(), requestId)) {
-                    if (player.isOnline()) {
-                        plugin.getLogger().warning("[L7] 리소스팩 캡챠 타임아웃: " + player.getName());
-                        securityManager.handleViolation(player, com.l7defense.module.DefenseModule.RP_CAPTCHA, "리소스팩 캡챠 타임아웃");
+            tasks.later(player.getUniqueId(), "timeout", 20L * 60L, targetPlayer -> {
+                if (pendingVerifications.remove(targetPlayer.getUniqueId(), requestId)) {
+                    if (targetPlayer.isOnline()) {
+                        plugin.getLogger().warning("[L7] 리소스팩 캡챠 타임아웃: " + targetPlayer.getName());
                         if (securityManager.getModuleManager() != null && securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.RP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
-                            securityManager.passResourcePackCaptcha(player);
+                            securityManager.handleViolation(targetPlayer, com.l7defense.module.DefenseModule.RP_CAPTCHA, "리소스팩 캡챠 타임아웃");
+                            securityManager.passResourcePackCaptcha(targetPlayer);
                         } else {
-                            securityManager.offerCaptchaRetry(player);
-                            player.kick(Component.text("리소스팩 다운로드에 실패했습니다. (타임아웃)\n\n서버 리소스팩 설정을 [사용]으로 변경 후 재접속해주세요.", NamedTextColor.RED));
-                            retryIfKickCancelled(player);
+                            // 네트워크/다운로드 타임아웃으로 정상 유저가 영구 IP 차단(BAN)되지 않도록 재시도 킥으로 처리
+                            securityManager.offerCaptchaRetry(targetPlayer);
+                            targetPlayer.kick(Component.text("리소스팩 다운로드에 실패했습니다. (타임아웃)\n\n서버 리소스팩 설정을 [사용]으로 변경 후 재접속해주세요.", NamedTextColor.RED));
+                            retryIfKickCancelled(targetPlayer);
                         }
                     }
                 }
@@ -138,8 +139,8 @@ public final class ResourcePackVerifier implements Listener, AutoCloseable {
                 case DISCARDED:
                     tasks.cancel(uuid);
                     pendingVerifications.remove(uuid);
-                    securityManager.handleViolation(player, com.l7defense.module.DefenseModule.RP_CAPTCHA, "리소스팩 다운로드/적용 실패");
                     if (securityManager.getModuleManager() != null && securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.RP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
+                        securityManager.handleViolation(player, com.l7defense.module.DefenseModule.RP_CAPTCHA, "리소스팩 다운로드/적용 실패");
                         securityManager.passResourcePackCaptcha(player);
                     } else {
                         securityManager.offerCaptchaRetry(player);

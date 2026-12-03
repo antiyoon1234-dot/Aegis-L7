@@ -65,7 +65,6 @@ public final class MapCaptchaListener implements Listener, AutoCloseable {
                 map = Bukkit.createMap(player.getWorld());
                 allMaps.add(map);
                 plugin.getConfig().set("internal.captcha-map-ids", allMaps.stream().map(MapView::getId).toList());
-                plugin.saveConfig();
             }
         }
         clearRenderers(map);

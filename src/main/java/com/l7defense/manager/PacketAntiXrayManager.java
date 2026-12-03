@@ -1,7 +1,6 @@
 package com.l7defense.manager;
 
 import com.l7defense.listener.AntiXrayListener;
-import com.l7defense.module.DefenseModule;
 import com.l7defense.util.PaperAntiXrayConfigurator;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -20,14 +19,36 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Logger;
 
 /**
- * 패킷 단위 광석 난수화 및 위장/은닉 방어 매니저
- * 
- * 1. Paper 서버의 패킷 난수화(Engine-Mode 2) 설정을 자동 적용하고 동기화합니다.
- * 2. 실시간 클라이언트 패킷 마스킹: 지하에 완전히 밀폐된 미노출 광석을 패킷 레벨에서 돌/심층암으로 위장 전송하여
- *    클라이언트 엑스레이 텍스처팩 및 ESP가 광석을 투시할 수 없도록 원천 차단합니다.
- * 3. 패킷 허니팟(Decoy Traps): 벽 너머 밀폐된 바위에 가짜 다이아몬드 패킷을 주입하여, ESP를 켜고 직진 채굴하는 유저를 즉각 적발합니다.
+ * 패킷 단위 광석 난수화 및 위장/은닉 방어 매니저.
+ * - BlockPosKey(worldName, x, y, z) 불변 레코드를 사용하여 World/CraftWorld 강참조 메모리 누수(F-03/LEAK-04) 원천 차단
+ * - 런타임 모듈 비활성화 시 모든 위장 블록 및 허니팟을 즉시 복원하는 restoreAllBlocksAndDecoys() 제공(BUG-04 해결)
  */
 public class PacketAntiXrayManager implements AutoCloseable {
+
+    public record BlockPosKey(String worldName, int x, int y, int z) {
+        public static BlockPosKey from(Location loc) {
+            if (loc == null || loc.getWorld() == null) return null;
+            return new BlockPosKey(loc.getWorld().getName(), loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
+        }
+
+        public double distanceSquared(int ox, int oy, int oz) {
+            double dx = (double) x - ox;
+            double dy = (double) y - oy;
+            double dz = (double) z - oz;
+            return dx * dx + dy * dy + dz * dz;
+        }
+
+        public Location toLocation(World world) {
+            if (world == null || !worldName.equals(world.getName())) return null;
+            return new Location(world, x, y, z);
+        }
+    }
+
+    public record DecoyEntry(Material fakeOre, long createdAt, long expiresAt) {
+        public boolean isExpired(long now) {
+            return now >= expiresAt;
+        }
+    }
 
     private final Plugin plugin;
     private final SecurityManager securityManager;
@@ -43,42 +64,31 @@ public class PacketAntiXrayManager implements AutoCloseable {
     private volatile boolean paperEngine2Active;
     private org.bukkit.scheduler.BukkitTask cleanupTask;
 
-    public record DecoyEntry(Material fakeOre, long createdAt, long expiresAt) {
-        public boolean isExpired(long now) {
-            return now >= expiresAt;
-        }
-    }
-
-    // 인접 6방향
     private static final BlockFace[] FACES = {
             BlockFace.UP, BlockFace.DOWN, BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST
     };
 
-    // 유저별 마스킹된 광석 위치 보관 (UUID -> Set<Location>)
-    private final Map<UUID, Set<Location>> maskedBlocks = new ConcurrentHashMap<>();
-
-    // 유저별 허니팟 위장 패킷 위치 보관 (UUID -> Map<Location, DecoyEntry>)
-    private final Map<UUID, Map<Location, DecoyEntry>> activeDecoys = new ConcurrentHashMap<>();
-
-    // 유저별 패킷 스캔 쿨다운 (최대 1.5초당 1회)
+    // World 강참조 없는 불변 BlockPosKey 기반 컬렉션
+    private final Map<UUID, Set<BlockPosKey>> maskedBlocks = new ConcurrentHashMap<>();
+    private final Map<UUID, Map<BlockPosKey, DecoyEntry>> activeDecoys = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastScanTime = new ConcurrentHashMap<>();
 
     public PacketAntiXrayManager(Plugin plugin, SecurityManager securityManager, boolean enabled,
-                                boolean autoConfigurePaper, boolean clientMaskingEnabled, boolean decoysEnabled) {
+                                 boolean autoConfigurePaper, boolean clientMaskingEnabled, boolean decoysEnabled) {
         this(plugin, securityManager, enabled, autoConfigurePaper, clientMaskingEnabled, decoysEnabled, 3, 4, 8, 45);
     }
 
     public PacketAntiXrayManager(Plugin plugin, SecurityManager securityManager, boolean enabled,
-                                boolean autoConfigurePaper, boolean clientMaskingEnabled, boolean decoysEnabled,
-                                int maxDecoysPerPlayer, int decoyMinDistance, int decoyMaxDistance) {
+                                 boolean autoConfigurePaper, boolean clientMaskingEnabled, boolean decoysEnabled,
+                                 int maxDecoysPerPlayer, int decoyMinDistance, int decoyMaxDistance) {
         this(plugin, securityManager, enabled, autoConfigurePaper, clientMaskingEnabled, decoysEnabled,
                 maxDecoysPerPlayer, decoyMinDistance, decoyMaxDistance, 45);
     }
 
     public PacketAntiXrayManager(Plugin plugin, SecurityManager securityManager, boolean enabled,
-                                boolean autoConfigurePaper, boolean clientMaskingEnabled, boolean decoysEnabled,
-                                int maxDecoysPerPlayer, int decoyMinDistance, int decoyMaxDistance,
-                                int decoyLifetimeSeconds) {
+                                 boolean autoConfigurePaper, boolean clientMaskingEnabled, boolean decoysEnabled,
+                                 int maxDecoysPerPlayer, int decoyMinDistance, int decoyMaxDistance,
+                                 int decoyLifetimeSeconds) {
         this.plugin = plugin;
         this.securityManager = securityManager;
         this.logger = plugin.getLogger();
@@ -125,23 +135,15 @@ public class PacketAntiXrayManager implements AutoCloseable {
         return active;
     }
 
-    /**
-     * 플레이어가 블록을 채굴했을 때 주변 미노출 광석을 패킷 단위로 마스킹하고,
-     * 파괴된 블록 주변의 마스킹된 광석은 즉시 클라이언트에게 원래 모습으로 복원합니다.
-     * 또한 주변 밀폐된 암석에 가짜 다이아몬드 허니팟을 자동 주입합니다.
-     */
     public void onBlockAction(Player player, Block brokenBlock) {
-        if (!enabled) return;
+        if (!enabled || player == null || brokenBlock == null) return;
 
-        // 1. 파괴된 블록과 인접한 마스킹 광석 복원
         revealAdjacentBlocks(player, brokenBlock);
 
-        // 2. 지하에 위치한 유저 주변의 미노출 광석 스캔 및 허니팟 주입 (1.5초 쿨다운)
         long now = System.currentTimeMillis();
         Long last = lastScanTime.get(player.getUniqueId());
         if (last == null || now - last >= 1500) {
             lastScanTime.put(player.getUniqueId(), now);
-            // Paper Engine-Mode 2가 이미 네이티브 청크 패킷 은닉 중이면 메인 스레드 중복 스캔을 생략해 TPS 보호
             if (clientMaskingEnabled && !paperEngine2Active) {
                 scanAndMaskHiddenOres(player, brokenBlock.getLocation());
             }
@@ -151,73 +153,54 @@ public class PacketAntiXrayManager implements AutoCloseable {
         }
     }
 
-    /**
-     * 파괴된 블록에 인접한 6개 면을 검사하여, 마스킹되어 있던 광석을 원래 모습으로 클라이언트에게 복원 전송합니다.
-     * 인접 블록 파괴로 인해 허니팟이 공기 중에 노출된 경우, 엑스레이어가 채굴할 수 있도록 유예하되
-     * 15초 내에 채굴하지 않으면 자동으로 돌로 복구되도록 만료 시간을 단축합니다.
-     */
     public void revealAdjacentBlocks(Player player, Block brokenBlock) {
-        if (brokenBlock == null) return;
-        Location baseLoc = brokenBlock.getLocation();
-        Set<Location> playerMasked = maskedBlocks.get(player.getUniqueId());
+        if (player == null || brokenBlock == null) return;
+        Set<BlockPosKey> playerMasked = maskedBlocks.get(player.getUniqueId());
+        Map<BlockPosKey, DecoyEntry> decoys = activeDecoys.get(player.getUniqueId());
 
         for (BlockFace face : FACES) {
             Block neighbor = brokenBlock.getRelative(face);
             if (neighbor == null) continue;
-            Location nLoc = normalizeBlockLocation(neighbor.getLocation());
-            if (nLoc == null) continue;
+            BlockPosKey key = BlockPosKey.from(neighbor.getLocation());
+            if (key == null) continue;
 
-            // 마스킹 복구
-            if (playerMasked != null && playerMasked.remove(nLoc)) {
-                sendSafeBlockChange(player, nLoc, neighbor.getBlockData());
+            if (playerMasked != null && playerMasked.remove(key)) {
+                sendSafeBlockChange(player, key, neighbor.getBlockData());
             }
 
-            // 허니팟이 공기에 노출된 경우 유예 만료 시간(15초) 적용
-            Map<Location, DecoyEntry> decoys = activeDecoys.get(player.getUniqueId());
             if (decoys != null) {
-                DecoyEntry entry = decoys.get(nLoc);
+                DecoyEntry entry = decoys.get(key);
                 if (entry != null) {
                     long shortenedExpiry = Math.min(entry.expiresAt(), System.currentTimeMillis() + 15_000L);
-                    decoys.put(nLoc, new DecoyEntry(entry.fakeOre(), entry.createdAt(), shortenedExpiry));
+                    decoys.put(key, new DecoyEntry(entry.fakeOre(), entry.createdAt(), shortenedExpiry));
                 }
             }
         }
     }
 
-    private static Location normalizeBlockLocation(Location loc) {
-        if (loc == null || loc.getWorld() == null) return loc;
-        return new Location(loc.getWorld(), loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
-    }
-
-    /**
-     * 동일 월드 및 로드된 청크인 경우에만 블록 변경 패킷을 안전하게 전송합니다.
-     * 다른 차원(예: 오버월드 -> 네더 이동 후)에 타 차원 좌표의 고스트 블록이 생성되는 프로토콜 버그를 원천 차단합니다.
-     */
-    private static void sendSafeBlockChange(Player player, Location loc, BlockData data) {
-        if (Bukkit.getServer() == null || player == null || !player.isOnline() || loc == null || data == null) return;
-        World world = loc.getWorld();
-        if (world == null || !world.equals(player.getWorld())) return;
-        if (!world.isChunkLoaded(loc.getBlockX() >> 4, loc.getBlockZ() >> 4)) return;
+    private static void sendSafeBlockChange(Player player, BlockPosKey key, BlockData data) {
+        if (Bukkit.getServer() == null || player == null || !player.isOnline() || key == null || data == null) return;
+        World world = player.getWorld();
+        if (world == null || !key.worldName().equals(world.getName())) return;
+        if (!world.isChunkLoaded(key.x() >> 4, key.z() >> 4)) return;
         try {
-            player.sendBlockChange(loc, data);
+            player.sendBlockChange(new Location(world, key.x(), key.y(), key.z()), data);
         } catch (Throwable ignored) {}
     }
 
-    private static void sendSafeRealBlockChange(Player player, Location loc) {
-        if (Bukkit.getServer() == null || player == null || !player.isOnline() || loc == null) return;
-        World world = loc.getWorld();
-        if (world == null || !world.equals(player.getWorld())) return;
-        if (!world.isChunkLoaded(loc.getBlockX() >> 4, loc.getBlockZ() >> 4)) return;
+    private static void sendSafeRealBlockChange(Player player, BlockPosKey key) {
+        if (Bukkit.getServer() == null || player == null || !player.isOnline() || key == null) return;
+        World world = player.getWorld();
+        if (world == null || !key.worldName().equals(world.getName())) return;
+        if (!world.isChunkLoaded(key.x() >> 4, key.z() >> 4)) return;
         try {
-            player.sendBlockChange(loc, loc.getBlock().getBlockData());
+            Location loc = new Location(world, key.x(), key.y(), key.z());
+            player.sendBlockChange(loc, world.getBlockAt(key.x(), key.y(), key.z()).getBlockData());
         } catch (Throwable ignored) {}
     }
 
-    /**
-     * 지하(Y < 64 또는 네더)에서 채굴 중인 유저 반경 내의 완전히 밀폐된 광석을 탐색하여
-     * 클라이언트에게 돌/심층암/네더랙 패킷으로 위장(마스킹)합니다.
-     */
     public void scanAndMaskHiddenOres(Player player, Location center) {
+        if (player == null || center == null) return;
         World world = center.getWorld();
         if (world == null) return;
 
@@ -228,14 +211,13 @@ public class PacketAntiXrayManager implements AutoCloseable {
         int cx = center.getBlockX();
         int cy = center.getBlockY();
         int cz = center.getBlockZ();
+        String worldName = world.getName();
 
-        Set<Location> playerMasked = maskedBlocks.computeIfAbsent(player.getUniqueId(), k -> ConcurrentHashMap.newKeySet());
-        // 장시간 채굴 시 메모리 누적 방지: 32블록 이상 멀어진 과거 마스킹 블록 정리
+        Set<BlockPosKey> playerMasked = maskedBlocks.computeIfAbsent(player.getUniqueId(), k -> ConcurrentHashMap.newKeySet());
         if (playerMasked.size() > 300) {
-            playerMasked.removeIf(loc -> loc.getWorld() != world || loc.distanceSquared(center) > 1024);
+            playerMasked.removeIf(pos -> !worldName.equals(pos.worldName()) || pos.distanceSquared(cx, cy, cz) > 1024);
         }
 
-        // 반경 X/Z: 6, Y: 3
         int radiusXZ = 6;
         int radiusY = 3;
 
@@ -252,16 +234,15 @@ public class PacketAntiXrayManager implements AutoCloseable {
                     Material mat = block.getType();
 
                     if (AntiXrayListener.RARE_ORES.contains(mat)) {
-                        Location loc = normalizeBlockLocation(block.getLocation());
-                        if (isFullyOccluded(block) && !playerMasked.contains(loc)) {
-                            // 완전히 밀폐된 광석이면 돌/심층암/네더랙으로 위장 패킷 전송
+                        BlockPosKey key = new BlockPosKey(worldName, x, y, z);
+                        if (isFullyOccluded(block) && !playerMasked.contains(key)) {
                             if (Bukkit.getServer() != null) {
                                 try {
                                     BlockData fakeData = getMaskBlockData(world, y);
-                                    sendSafeBlockChange(player, loc, fakeData);
+                                    sendSafeBlockChange(player, key, fakeData);
                                 } catch (Throwable ignored) {}
                             }
-                            playerMasked.add(loc);
+                            playerMasked.add(key);
                         }
                     }
                 }
@@ -269,10 +250,6 @@ public class PacketAntiXrayManager implements AutoCloseable {
         }
     }
 
-    /**
-     * 해당 블록의 6면이 모두 빛을 완전히 차단하는 고체 암석으로 덮여 있는지 검사합니다.
-     * 공기, 물, 용암, 유리 등 투명 블록과 닿아있지 않아야 유효한 은닉 대상입니다.
-     */
     public boolean isFullyOccluded(Block block) {
         for (BlockFace face : FACES) {
             Block rel = block.getRelative(face);
@@ -295,14 +272,11 @@ public class PacketAntiXrayManager implements AutoCloseable {
         }
     }
 
-    /**
-     * 가짜 허니팟 광석 패킷 여부를 확인합니다.
-     * 유효 시간이 만료된 경우 자동으로 제거하고 원래 블록으로 복원합니다.
-     */
     public boolean isDecoy(Player player, Location loc) {
         if (player == null || loc == null) return false;
-        Location key = normalizeBlockLocation(loc);
-        Map<Location, DecoyEntry> decoys = activeDecoys.get(player.getUniqueId());
+        BlockPosKey key = BlockPosKey.from(loc);
+        if (key == null) return false;
+        Map<BlockPosKey, DecoyEntry> decoys = activeDecoys.get(player.getUniqueId());
         if (decoys == null) return false;
         DecoyEntry entry = decoys.get(key);
         if (entry == null) return false;
@@ -314,41 +288,39 @@ public class PacketAntiXrayManager implements AutoCloseable {
         return true;
     }
 
-    /**
-     * 허니팟 패킷을 제거하고 실제 블록 상태를 클라이언트에 전송합니다.
-     * 블록 파괴 취소 직후 클라이언트 고스트 블록 방지를 위해 1틱 뒤 재동기화를 함께 수행합니다.
-     */
     public void removeDecoy(Player player, Location loc) {
         if (player == null || loc == null) return;
-        Location key = normalizeBlockLocation(loc);
-        Map<Location, DecoyEntry> decoys = activeDecoys.get(player.getUniqueId());
+        BlockPosKey key = BlockPosKey.from(loc);
+        if (key == null) return;
+        Map<BlockPosKey, DecoyEntry> decoys = activeDecoys.get(player.getUniqueId());
         if (decoys != null) {
             decoys.remove(key);
             sendSafeRealBlockChange(player, key);
+            UUID playerId = player.getUniqueId();
             if (Bukkit.getServer() != null && plugin != null && plugin.isEnabled()) {
                 try {
-                    Bukkit.getScheduler().runTaskLater(plugin, () -> sendSafeRealBlockChange(player, key), 1L);
+                    Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                        Player online = Bukkit.getPlayer(playerId);
+                        if (online != null && online.isOnline()) {
+                            sendSafeRealBlockChange(online, key);
+                        }
+                    }, 1L);
                 } catch (Throwable ignored) {}
             }
         }
     }
 
-    /**
-     * 테스트 및 허니팟 주입용 메서드 (기본 수명)
-     */
     public void injectDecoy(Player player, Location loc, Material fakeOre) {
         injectDecoy(player, loc, fakeOre, decoyLifetimeSeconds);
     }
 
-    /**
-     * 유효 시간(초)을 지정하여 가짜 광석 허니팟을 주입합니다.
-     */
     public void injectDecoy(Player player, Location loc, Material fakeOre, int lifetimeSec) {
         if (player == null || loc == null || fakeOre == null) return;
-        Location key = normalizeBlockLocation(loc);
+        BlockPosKey key = BlockPosKey.from(loc);
+        if (key == null) return;
         long now = System.currentTimeMillis();
         long expiresAt = now + (lifetimeSec * 1000L);
-        Map<Location, DecoyEntry> decoys = activeDecoys.computeIfAbsent(player.getUniqueId(), k -> new ConcurrentHashMap<>());
+        Map<BlockPosKey, DecoyEntry> decoys = activeDecoys.computeIfAbsent(player.getUniqueId(), k -> new ConcurrentHashMap<>());
         decoys.put(key, new DecoyEntry(fakeOre, now, expiresAt));
         if (Bukkit.getServer() != null) {
             try {
@@ -357,31 +329,29 @@ public class PacketAntiXrayManager implements AutoCloseable {
         }
     }
 
-    /**
-     * 유저 주변의 밀폐된 암석 속에 가짜 다이아몬드/고대잔해 허니팟 패킷을 자동 주입합니다.
-     * 일반적인 직선 갱도 채광 경로를 피해 상하/측면의 밀폐된 벽 속에만 배치하여
-     * 정상 유저의 우연한 노출을 최소화하고, 엑스레이(ESP/텍스처팩) 유저만 투시하여 파고들도록 유도합니다.
-     */
     public void deployAutomaticDecoys(Player player, Location center) {
-        if (!enabled || !decoysEnabled || player == null || !player.isOnline()) return;
+        if (!enabled || !decoysEnabled || player == null || !player.isOnline() || center == null) return;
         World world = center.getWorld();
         if (world == null) return;
 
         int playerY = center.getBlockY();
         boolean isNether = world.getEnvironment() == World.Environment.NETHER;
-        // 오버월드의 경우 지하(Y < 64), 네더의 경우 전 영역 유효
         if (!isNether && playerY >= 64) return;
 
-        Map<Location, DecoyEntry> decoys = activeDecoys.computeIfAbsent(player.getUniqueId(), k -> new ConcurrentHashMap<>());
+        String worldName = world.getName();
+        int cx = center.getBlockX();
+        int cy = center.getBlockY();
+        int cz = center.getBlockZ();
 
-        // 만료된 허니팟 및 유저와 20블록 이상 멀어진 기존 허니팟 정리 (다른 월드면 패킷 전송 생략하여 고스트 블록 방지)
+        Map<BlockPosKey, DecoyEntry> decoys = activeDecoys.computeIfAbsent(player.getUniqueId(), k -> new ConcurrentHashMap<>());
+
         long now = System.currentTimeMillis();
         decoys.entrySet().removeIf(entry -> {
-            Location loc = entry.getKey();
-            boolean differentWorld = loc.getWorld() == null || !loc.getWorld().equals(world);
-            if (differentWorld || loc.distanceSquared(center) > 400 || entry.getValue().isExpired(now)) {
+            BlockPosKey pos = entry.getKey();
+            boolean differentWorld = !worldName.equals(pos.worldName());
+            if (differentWorld || pos.distanceSquared(cx, cy, cz) > 400 || entry.getValue().isExpired(now)) {
                 if (!differentWorld) {
-                    sendSafeRealBlockChange(player, loc);
+                    sendSafeRealBlockChange(player, pos);
                 }
                 return true;
             }
@@ -392,11 +362,6 @@ public class PacketAntiXrayManager implements AutoCloseable {
             return;
         }
 
-        int cx = center.getBlockX();
-        int cy = center.getBlockY();
-        int cz = center.getBlockZ();
-
-        // 플레이어의 정면 직진 방향 벡터 계산 (일반 일자 굴착 경로 회피용)
         Location pLoc = player.getLocation();
         double lookX = 0, lookZ = 0;
         boolean hasLook = false;
@@ -420,10 +385,8 @@ public class PacketAntiXrayManager implements AutoCloseable {
             double dist = rng.nextDouble(decoyMinDistance, decoyMaxDistance + 0.99);
             int dx = (int) Math.round(Math.cos(angle) * dist);
             int dz = (int) Math.round(Math.sin(angle) * dist);
-            // 상하(±2~4) 또는 수평 측면(0~1) 배치
             int dy = rng.nextInt(-3, 4);
 
-            // 정면 직선 채굴 방향(±45도)이면서 같은 높이(dy 0~1)인 위치는 정상 일자 채광자 오탐 방지를 위해 회피
             if (hasLook && dy >= -1 && dy <= 2) {
                 double len = Math.hypot(dx, dz);
                 if (len > 0 && ((dx * lookX + dz * lookZ) / len) > 0.7) continue;
@@ -442,8 +405,8 @@ public class PacketAntiXrayManager implements AutoCloseable {
             if (!isStandardGroundRock(type)) continue;
             if (!isFullyOccluded(candidate)) continue;
 
-            Location candidateLoc = normalizeBlockLocation(candidate.getLocation());
-            if (decoys.containsKey(candidateLoc)) continue;
+            BlockPosKey candidateKey = new BlockPosKey(worldName, targetX, targetY, targetZ);
+            if (decoys.containsKey(candidateKey)) continue;
 
             Material fakeOre;
             if (isNether) {
@@ -454,14 +417,11 @@ public class PacketAntiXrayManager implements AutoCloseable {
                 fakeOre = Material.DIAMOND_ORE;
             }
 
-            injectDecoy(player, candidateLoc, fakeOre);
+            injectDecoy(player, new Location(world, targetX, targetY, targetZ), fakeOre);
             needed--;
         }
     }
 
-    /**
-     * 모든 온라인 플레이어의 만료된 허니팟을 확인하고 원래 돌 블록으로 자동 복구합니다.
-     */
     public void cleanAllExpiredDecoys() {
         if (Bukkit.getServer() == null) return;
         long now = System.currentTimeMillis();
@@ -476,17 +436,59 @@ public class PacketAntiXrayManager implements AutoCloseable {
 
     public void cleanExpiredDecoys(Player player, long now) {
         if (player == null) return;
-        Map<Location, DecoyEntry> decoys = activeDecoys.get(player.getUniqueId());
+        Map<BlockPosKey, DecoyEntry> decoys = activeDecoys.get(player.getUniqueId());
         if (decoys == null || decoys.isEmpty()) return;
 
-        Iterator<Map.Entry<Location, DecoyEntry>> it = decoys.entrySet().iterator();
+        Iterator<Map.Entry<BlockPosKey, DecoyEntry>> it = decoys.entrySet().iterator();
         while (it.hasNext()) {
-            Map.Entry<Location, DecoyEntry> entry = it.next();
+            Map.Entry<BlockPosKey, DecoyEntry> entry = it.next();
             if (entry.getValue().isExpired(now)) {
                 it.remove();
                 sendSafeRealBlockChange(player, entry.getKey());
             }
         }
+    }
+
+    /** 런타임에 anti_xray 모듈이 OFF로 전환될 때 모든 온라인 플레이어의 마스킹/허니팟을 즉시 복구합니다. */
+    public void restoreAllBlocksAndDecoys() {
+        if (Bukkit.getServer() != null) {
+            try {
+                for (Player player : Bukkit.getOnlinePlayers()) {
+                    Set<BlockPosKey> masked = maskedBlocks.remove(player.getUniqueId());
+                    if (masked != null) {
+                        for (BlockPosKey pos : masked) {
+                            sendSafeRealBlockChange(player, pos);
+                        }
+                    }
+                    Map<BlockPosKey, DecoyEntry> decoys = activeDecoys.remove(player.getUniqueId());
+                    if (decoys != null) {
+                        for (BlockPosKey pos : decoys.keySet()) {
+                            sendSafeRealBlockChange(player, pos);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        maskedBlocks.clear();
+        activeDecoys.clear();
+        lastScanTime.clear();
+    }
+
+    public void onWorldUnload(String worldName) {
+        if (worldName == null) return;
+        for (Set<BlockPosKey> set : maskedBlocks.values()) {
+            set.removeIf(pos -> worldName.equals(pos.worldName()));
+        }
+        for (Map<BlockPosKey, DecoyEntry> map : activeDecoys.values()) {
+            map.keySet().removeIf(pos -> worldName.equals(pos.worldName()));
+        }
+    }
+
+    public void onPlayerChangedWorld(Player player) {
+        if (player == null) return;
+        UUID uuid = player.getUniqueId();
+        maskedBlocks.remove(uuid);
+        activeDecoys.remove(uuid);
     }
 
     public static boolean isStandardGroundRock(Material type) {
@@ -496,16 +498,17 @@ public class PacketAntiXrayManager implements AutoCloseable {
     }
 
     public void clearDecoys(Player player) {
-        Map<Location, DecoyEntry> decoys = activeDecoys.remove(player.getUniqueId());
+        if (player == null) return;
+        Map<BlockPosKey, DecoyEntry> decoys = activeDecoys.remove(player.getUniqueId());
         if (decoys != null) {
-            for (Location loc : decoys.keySet()) {
-                sendSafeRealBlockChange(player, loc);
+            for (BlockPosKey pos : decoys.keySet()) {
+                sendSafeRealBlockChange(player, pos);
             }
         }
     }
 
     public int getActiveDecoyCount(UUID uuid) {
-        Map<Location, DecoyEntry> map = activeDecoys.get(uuid);
+        Map<BlockPosKey, DecoyEntry> map = activeDecoys.get(uuid);
         if (map == null) return 0;
         long now = System.currentTimeMillis();
         return (int) map.values().stream().filter(e -> !e.isExpired(now)).count();
@@ -528,10 +531,18 @@ public class PacketAntiXrayManager implements AutoCloseable {
     public void setDecoysEnabled(boolean decoysEnabled) { this.decoysEnabled = decoysEnabled; }
 
     public Set<Location> getMaskedBlocks(UUID uuid) {
-        return maskedBlocks.getOrDefault(uuid, Collections.emptySet());
+        Set<BlockPosKey> keys = maskedBlocks.get(uuid);
+        if (keys == null || keys.isEmpty()) return Collections.emptySet();
+        Set<Location> result = new HashSet<>(keys.size());
+        for (BlockPosKey k : keys) {
+            World w = Bukkit.getServer() != null ? Bukkit.getWorld(k.worldName()) : null;
+            result.add(new Location(w, k.x(), k.y(), k.z()));
+        }
+        return Collections.unmodifiableSet(result);
     }
 
     public void onPlayerQuit(Player player) {
+        if (player == null) return;
         UUID uuid = player.getUniqueId();
         maskedBlocks.remove(uuid);
         activeDecoys.remove(uuid);
@@ -544,26 +555,6 @@ public class PacketAntiXrayManager implements AutoCloseable {
             try { cleanupTask.cancel(); } catch (Throwable ignored) {}
             cleanupTask = null;
         }
-        if (Bukkit.getServer() != null) {
-            try {
-                for (Player player : Bukkit.getOnlinePlayers()) {
-                    Set<Location> masked = maskedBlocks.remove(player.getUniqueId());
-                    if (masked != null) {
-                        for (Location loc : masked) {
-                            sendSafeRealBlockChange(player, loc);
-                        }
-                    }
-                    Map<Location, DecoyEntry> decoys = activeDecoys.remove(player.getUniqueId());
-                    if (decoys != null) {
-                        for (Location loc : decoys.keySet()) {
-                            sendSafeRealBlockChange(player, loc);
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        maskedBlocks.clear();
-        activeDecoys.clear();
-        lastScanTime.clear();
+        restoreAllBlocksAndDecoys();
     }
 }

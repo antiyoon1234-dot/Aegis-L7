@@ -7,7 +7,6 @@ import com.l7defense.manager.AlertManager;
 import com.l7defense.manager.SecurityManager;
 import com.l7defense.util.FirewallManager;
 import com.l7defense.util.IpUtils;
-import com.l7defense.util.VpnChecker;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.event.HandlerList;
@@ -110,7 +109,9 @@ public final class L7DefensePlugin extends JavaPlugin {
         String rPass = config.getString("endgame-features.redis-sync.password", "");
 
         // v1.6 모듈 매니저 및 명령어 (인게임 GUI / toggle 명령어로 실시간 ON/OFF 제어)
-        this.moduleManager = new com.l7defense.module.ModuleConfigManager(this); com.l7defense.module.ModuleConfigManager moduleManager = this.moduleManager;
+        this.moduleManager = new com.l7defense.module.ModuleConfigManager(this);
+        com.l7defense.module.ModuleConfigManager moduleManager = this.moduleManager;
+        lifecycles.add(moduleManager);
 
         boolean botEnabled = moduleManager.isEnabled(com.l7defense.module.DefenseModule.ENTROPY);
         boolean pingJoin = moduleManager.isEnabled(com.l7defense.module.DefenseModule.PING);
@@ -264,6 +265,7 @@ public final class L7DefensePlugin extends JavaPlugin {
         pm.registerEvents(tracker, this);
 
         var movementAntiCheat = new com.l7defense.anticheat.MovementAntiCheatListener(securityManager, tracker);
+        movementAntiCheat.seedOnlinePlayers(getServer().getOnlinePlayers(), 2500L);
         var combatAntiCheat = new com.l7defense.anticheat.CombatAntiCheatListener(securityManager, tracker);
         var blockAntiCheat = new com.l7defense.anticheat.BlockAntiCheatListener(securityManager, tracker);
         var playerActionAntiCheat = new com.l7defense.anticheat.PlayerActionAntiCheatListener(securityManager, tracker);
@@ -276,6 +278,13 @@ public final class L7DefensePlugin extends JavaPlugin {
         pm.registerEvents(blockAntiCheat, this);
         pm.registerEvents(playerActionAntiCheat, this);
         logger.info("[모듈] 종합 안티치트(16종 이동/전투/블록/행동/타이머): 준비됨");
+
+        // anti_xray 런타임 비활성화 시 모든 마스킹 블록/허니팟 즉시 복원 (BUG-04 해결)
+        moduleManager.setToggleListener((mod, isEnabled) -> {
+            if (mod == com.l7defense.module.DefenseModule.ANTI_XRAY && !isEnabled && this.packetAntiXrayManager != null) {
+                this.packetAntiXrayManager.restoreAllBlocksAndDecoys();
+            }
+        });
 
         // v2.2 위반 로그 영구 기록 & Discord Webhook 실시간 알림
         boolean logEnabled = config.getBoolean("violation-logging.enabled", true);
@@ -335,11 +344,15 @@ public final class L7DefensePlugin extends JavaPlugin {
             getLogger().warning("[리로드] 기존 방어 설정 유지: " + ex.getMessage());
             return false;
         }
+        SecurityManager.RuntimeSnapshot snapshot = (securityManager != null) ? securityManager.exportSnapshot() : null;
         stopRuntime();
         getServer().getScheduler().cancelTasks(this);
         org.bukkit.event.HandlerList.unregisterAll(this);
         getServer().getMessenger().unregisterIncomingPluginChannel(this);
         initializeFromConfig();
+        if (snapshot != null && securityManager != null) {
+            securityManager.importSnapshot(snapshot);
+        }
         getLogger().info("[리로드] 설정 재적용 완료");
         return true;
     }

@@ -14,8 +14,10 @@ import org.bukkit.event.entity.EntityShootBowEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
+import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
@@ -26,38 +28,44 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 /**
  * 플레이어 아이템 사용 및 인벤토리 행동 안티치트 리스너.
- * <ul>
- *   <li>{@link DefenseModule#ANTI_FASTUSE}: 빠른 음식 섭취(FastEat) 및 빠른 활 차징/연사(FastBow) 감지 및 취소</li>
- *   <li>{@link DefenseModule#ANTI_INVMOVE}: 인벤토리/상자를 연 채 이동하거나 이동 중 인벤토리 클릭(InvMove) 감지 및 차단</li>
- * </ul>
+ * - 플레이어별 단일 ActionState 객체로 7개 분산 맵을 통합해 부분 누수 방지
+ * - 슬롯 변경/아이템 드롭 시 섭취/활 당김 타이머 초기화로 오탐 방지
+ * - LongSupplier clock 주입으로 결정론적 단위 테스트 지원
  */
 public final class PlayerActionAntiCheatListener implements Listener, AutoCloseable {
 
     private final SecurityManager securityManager;
     private final ViolationTracker violationTracker;
     private final AntiCheatConfig config;
+    private final LongSupplier clock;
 
-    // FastEat / FastBow 시작 타임스탬프
-    private final Map<UUID, Long> consumeStartMs = new ConcurrentHashMap<>();
-    private final Map<UUID, Long> bowDrawStartMs = new ConcurrentHashMap<>();
-    private final Map<UUID, Deque<Long>> bowShotHistory = new ConcurrentHashMap<>();
+    private static final class ActionState {
+        long consumeStartMs;
+        long bowDrawStartMs;
+        final Deque<Long> bowShots = new ArrayDeque<>();
+        boolean containerOpen;
+        int consecutiveMoveTicks;
+        long lastHorizMoveMs;
+        long invMoveGraceUntilMs;
+    }
 
-    // InvMove 추적
-    private final Set<UUID> openContainers = ConcurrentHashMap.newKeySet();
-    private final Map<UUID, Integer> consecutiveMoveTicks = new ConcurrentHashMap<>();
-    private final Map<UUID, Long> lastHorizMoveMs = new ConcurrentHashMap<>();
-    private final Map<UUID, Long> invMoveGraceUntilMs = new ConcurrentHashMap<>();
+    private final Map<UUID, ActionState> states = new ConcurrentHashMap<>();
 
     public PlayerActionAntiCheatListener(SecurityManager securityManager, ViolationTracker violationTracker) {
+        this(securityManager, violationTracker, System::currentTimeMillis);
+    }
+
+    public PlayerActionAntiCheatListener(SecurityManager securityManager, ViolationTracker violationTracker, LongSupplier clock) {
         this.securityManager = securityManager;
         this.violationTracker = violationTracker;
         this.config = violationTracker.getConfig();
+        this.clock = clock != null ? clock : System::currentTimeMillis;
     }
 
     private boolean isModuleEnabled(DefenseModule module) {
@@ -66,10 +74,15 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
     }
 
     private boolean isExempt(Player player) {
-        if (player == null) return true;
+        if (player == null || !player.isOnline()) return true;
         if (player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return true;
         GameMode gm = player.getGameMode();
         return gm == GameMode.CREATIVE || gm == GameMode.SPECTATOR || player.isDead();
+    }
+
+    private ActionState getOnlineState(Player player) {
+        if (player == null || !player.isOnline()) return null;
+        return states.computeIfAbsent(player.getUniqueId(), k -> new ActionState());
     }
 
     /* -----------------------------------------------------
@@ -85,12 +98,38 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
         ItemStack item = event.getItem();
         if (item == null || item.getType().isAir()) return;
         Material type = item.getType();
-        long now = System.currentTimeMillis();
+        ActionState state = getOnlineState(player);
+        if (state == null) return;
 
-        if (type == Material.BOW) {
-            bowDrawStartMs.put(player.getUniqueId(), now);
-        } else if (type.isEdible() || type == Material.POTION || type == Material.MILK_BUCKET || type == Material.HONEY_BOTTLE) {
-            consumeStartMs.put(player.getUniqueId(), now);
+        long now = clock.getAsLong();
+        synchronized (state) {
+            if (type == Material.BOW) {
+                state.bowDrawStartMs = now;
+            } else if (type.isEdible() || type == Material.POTION || type == Material.MILK_BUCKET || type == Material.HONEY_BOTTLE) {
+                state.consumeStartMs = now;
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onItemHeldChange(PlayerItemHeldEvent event) {
+        ActionState state = states.get(event.getPlayer().getUniqueId());
+        if (state != null) {
+            synchronized (state) {
+                state.consumeStartMs = 0L;
+                state.bowDrawStartMs = 0L;
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onItemDrop(PlayerDropItemEvent event) {
+        ActionState state = states.get(event.getPlayer().getUniqueId());
+        if (state != null) {
+            synchronized (state) {
+                state.consumeStartMs = 0L;
+                state.bowDrawStartMs = 0L;
+            }
         }
     }
 
@@ -99,12 +138,18 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
         Player player = event.getPlayer();
         if (isExempt(player) || !isModuleEnabled(DefenseModule.ANTI_FASTUSE)) return;
 
-        Long start = consumeStartMs.remove(player.getUniqueId());
-        if (start == null) return;
+        ActionState state = states.get(player.getUniqueId());
+        if (state == null) return;
 
-        long elapsed = System.currentTimeMillis() - start;
+        long start;
+        synchronized (state) {
+            start = state.consumeStartMs;
+            state.consumeStartMs = 0L;
+        }
+        if (start <= 0L) return;
+
+        long elapsed = clock.getAsLong() - start;
         Material itemType = event.getItem() != null ? event.getItem().getType() : Material.AIR;
-        // 말린 켈프는 바닐라에서 16틱(800ms), 일반 음식/포션은 32틱(1600ms)
         long minRequired = (itemType == Material.DRIED_KELP)
                 ? Math.max(350L, config.getMinFoodConsumeMs() / 2L)
                 : config.getMinFoodConsumeMs();
@@ -127,27 +172,27 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
         ItemStack bow = event.getBow();
         if (bow == null || bow.getType() != Material.BOW) return;
 
-        long now = System.currentTimeMillis();
-        UUID uuid = player.getUniqueId();
+        ActionState state = getOnlineState(player);
+        if (state == null) return;
+        long now = clock.getAsLong();
 
-        // 패턴 A: 풀차징(force >= 0.9)을 비정상적으로 빠르게 발사
-        Long start = bowDrawStartMs.remove(uuid);
-        if (start != null && event.getForce() >= 0.9f) {
-            long elapsed = now - start;
-            if (elapsed < config.getMinFullBowDrawMs()) {
-                if (config.isCancelActions()) {
-                    event.setCancelled(true);
+        synchronized (state) {
+            long start = state.bowDrawStartMs;
+            state.bowDrawStartMs = 0L;
+            if (start > 0L && event.getForce() >= 0.9f) {
+                long elapsed = now - start;
+                if (elapsed < config.getMinFullBowDrawMs()) {
+                    if (config.isCancelActions()) {
+                        event.setCancelled(true);
+                    }
+                    String reason = String.format(Locale.ROOT, "빠른 활 차징(FastBow) 감지 (풀차지 %dms < 최소 %dms)",
+                            elapsed, config.getMinFullBowDrawMs());
+                    violationTracker.recordViolation(player, DefenseModule.ANTI_FASTUSE, 1, reason);
+                    return;
                 }
-                String reason = String.format(Locale.ROOT, "빠른 활 차징(FastBow) 감지 (풀차지 %dms < 최소 %dms)",
-                        elapsed, config.getMinFullBowDrawMs());
-                violationTracker.recordViolation(player, DefenseModule.ANTI_FASTUSE, 1, reason);
-                return;
             }
-        }
 
-        // 패턴 B: 초당 활 연사 횟수 초과
-        Deque<Long> shots = bowShotHistory.computeIfAbsent(uuid, k -> new ArrayDeque<>());
-        synchronized (shots) {
+            Deque<Long> shots = state.bowShots;
             while (!shots.isEmpty() && now - shots.peekFirst() > 1000L) {
                 shots.pollFirst();
             }
@@ -172,34 +217,46 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onInventoryOpen(InventoryOpenEvent event) {
         if (event.getPlayer() instanceof Player player) {
-            openContainers.add(player.getUniqueId());
-            consecutiveMoveTicks.put(player.getUniqueId(), 0);
-            // 상자 열기 직후 관성 미끄러짐 오탐 방지 (600ms 유예)
-            invMoveGraceUntilMs.put(player.getUniqueId(), System.currentTimeMillis() + 600L);
+            ActionState state = getOnlineState(player);
+            if (state == null) return;
+            synchronized (state) {
+                state.containerOpen = true;
+                state.consecutiveMoveTicks = 0;
+                state.invMoveGraceUntilMs = clock.getAsLong() + 600L;
+            }
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onInventoryClose(InventoryCloseEvent event) {
         if (event.getPlayer() instanceof Player player) {
-            openContainers.remove(player.getUniqueId());
-            consecutiveMoveTicks.remove(player.getUniqueId());
+            ActionState state = states.get(player.getUniqueId());
+            if (state != null) {
+                synchronized (state) {
+                    state.containerOpen = false;
+                    state.consecutiveMoveTicks = 0;
+                }
+            }
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onVelocity(PlayerVelocityEvent event) {
-        if (event.getPlayer() != null) {
-            invMoveGraceUntilMs.put(event.getPlayer().getUniqueId(), System.currentTimeMillis() + 1500L);
-            consecutiveMoveTicks.put(event.getPlayer().getUniqueId(), 0);
+        ActionState state = getOnlineState(event.getPlayer());
+        if (state == null) return;
+        synchronized (state) {
+            state.invMoveGraceUntilMs = Math.max(state.invMoveGraceUntilMs, clock.getAsLong() + 1500L);
+            state.consecutiveMoveTicks = 0;
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onTeleport(PlayerTeleportEvent event) {
-        if (event.getPlayer() != null) {
-            invMoveGraceUntilMs.put(event.getPlayer().getUniqueId(), System.currentTimeMillis() + 1500L);
-            consecutiveMoveTicks.put(event.getPlayer().getUniqueId(), 0);
+        ActionState state = getOnlineState(event.getPlayer());
+        if (state == null) return;
+        synchronized (state) {
+            state.invMoveGraceUntilMs = Math.max(state.invMoveGraceUntilMs, clock.getAsLong() + 1500L);
+            state.consecutiveMoveTicks = 0;
         }
     }
 
@@ -214,35 +271,37 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
         if (isExempt(player) || player.isInsideVehicle() || player.isGliding()) return;
         if (!isModuleEnabled(DefenseModule.ANTI_INVMOVE)) return;
 
-        UUID uuid = player.getUniqueId();
+        ActionState state = getOnlineState(player);
+        if (state == null) return;
+
         double horiz = Math.hypot(to.getX() - from.getX(), to.getZ() - from.getZ());
-        long now = System.currentTimeMillis();
+        long now = clock.getAsLong();
 
-        if (horiz > 0.14) {
-            lastHorizMoveMs.put(uuid, now);
-            int ticks = consecutiveMoveTicks.merge(uuid, 1, Integer::sum);
+        synchronized (state) {
+            if (horiz > 0.14) {
+                state.lastHorizMoveMs = now;
+                state.consecutiveMoveTicks++;
 
-            if (openContainers.contains(uuid)) {
-                Long grace = invMoveGraceUntilMs.get(uuid);
-                if (grace != null && now < grace) return;
-                // 물이나 얼음 위 관성 이동 제외
-                Material below = to.getWorld().getBlockAt(to.getBlockX(), to.getBlockY() - 1, to.getBlockZ()).getType();
-                Material atFeet = to.getWorld().getBlockAt(to.getBlockX(), to.getBlockY(), to.getBlockZ()).getType();
-                if (atFeet == Material.WATER || below == Material.ICE || below == Material.PACKED_ICE || below == Material.BLUE_ICE) {
-                    return;
-                }
-                if (ticks >= 4) {
-                    if (config.isCancelActions()) {
-                        event.setTo(from);
-                        player.closeInventory();
+                if (state.containerOpen) {
+                    if (now < state.invMoveGraceUntilMs) return;
+                    Material below = to.getWorld().getBlockAt(to.getBlockX(), to.getBlockY() - 1, to.getBlockZ()).getType();
+                    Material atFeet = to.getWorld().getBlockAt(to.getBlockX(), to.getBlockY(), to.getBlockZ()).getType();
+                    if (atFeet == Material.WATER || below == Material.ICE || below == Material.PACKED_ICE || below == Material.BLUE_ICE) {
+                        return;
                     }
-                    consecutiveMoveTicks.put(uuid, 0);
-                    violationTracker.recordViolation(player, DefenseModule.ANTI_INVMOVE, 1,
-                            "인벤토리 창을 연 채 이동(InvMove) 감지");
+                    if (state.consecutiveMoveTicks >= 4) {
+                        if (config.isCancelActions()) {
+                            event.setTo(from);
+                            player.closeInventory();
+                        }
+                        state.consecutiveMoveTicks = 0;
+                        violationTracker.recordViolation(player, DefenseModule.ANTI_INVMOVE, 1,
+                                "인벤토리 창을 연 채 이동(InvMove) 감지");
+                    }
                 }
+            } else {
+                state.consecutiveMoveTicks = 0;
             }
-        } else {
-            consecutiveMoveTicks.put(uuid, 0);
         }
     }
 
@@ -252,16 +311,20 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
         if (isExempt(player) || player.isInsideVehicle() || player.isGliding()) return;
         if (!isModuleEnabled(DefenseModule.ANTI_INVMOVE)) return;
 
-        UUID uuid = player.getUniqueId();
-        long now = System.currentTimeMillis();
-        Long grace = invMoveGraceUntilMs.get(uuid);
-        if (grace != null && now < grace) return;
+        ActionState state = states.get(player.getUniqueId());
+        if (state == null) return;
 
-        Long lastMove = lastHorizMoveMs.get(uuid);
-        int moveTicks = consecutiveMoveTicks.getOrDefault(uuid, 0);
+        long now = clock.getAsLong();
+        boolean suspicious;
+        synchronized (state) {
+            if (now < state.invMoveGraceUntilMs) return;
+            suspicious = state.lastHorizMoveMs > 0
+                    && (now - state.lastHorizMoveMs) <= 150L
+                    && state.consecutiveMoveTicks >= 3
+                    && player.isSprinting();
+        }
 
-        // 최근 150ms 이내에 3틱 이상 연속 수평 이동(질주/보행)하면서 인벤토리를 클릭하는 경우
-        if (lastMove != null && (now - lastMove) <= 150L && moveTicks >= 3 && player.isSprinting()) {
+        if (suspicious) {
             if (config.isCancelActions()) {
                 event.setCancelled(true);
             }
@@ -270,28 +333,15 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
         }
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         if (event.getPlayer() != null) {
-            UUID id = event.getPlayer().getUniqueId();
-            consumeStartMs.remove(id);
-            bowDrawStartMs.remove(id);
-            bowShotHistory.remove(id);
-            openContainers.remove(id);
-            consecutiveMoveTicks.remove(id);
-            lastHorizMoveMs.remove(id);
-            invMoveGraceUntilMs.remove(id);
+            states.remove(event.getPlayer().getUniqueId());
         }
     }
 
     @Override
     public void close() {
-        consumeStartMs.clear();
-        bowDrawStartMs.clear();
-        bowShotHistory.clear();
-        openContainers.clear();
-        consecutiveMoveTicks.clear();
-        lastHorizMoveMs.clear();
-        invMoveGraceUntilMs.clear();
+        states.clear();
     }
 }

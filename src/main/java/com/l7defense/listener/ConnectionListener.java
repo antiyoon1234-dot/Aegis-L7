@@ -178,14 +178,14 @@ public final class ConnectionListener implements Listener {
         // 이미 검증된 유저면 아래 휴리스틱 패스
         if (securityManager.isVerified(event.getUniqueId())) {
             needsVerification = false;
-        } else {
+        } else if (securityManager.getModuleManager() != null) {
+            var modMgr = securityManager.getModuleManager();
             // ── 3.5 Geyser/Floodgate 베드락 우회 방어 (v1.7) ───────────
-            if (securityManager.getModuleManager().isEnabled(com.l7defense.module.DefenseModule.GEYSER_BLOCK)) {
-                // Floodgate로 접속한 유저는 UUID Version이 0이거나 이름 앞에 . 또는 * 이 붙습니다.
+            if (modMgr.isEnabled(com.l7defense.module.DefenseModule.GEYSER_BLOCK)) {
                 boolean isBedrock = (event.getUniqueId() != null && event.getUniqueId().version() == 0) || playerName.startsWith(".") || playerName.startsWith("*");
                 if (isBedrock) {
                     verifyReason = "Geyser/Floodgate 비인가 접근";
-                    if (securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.GEYSER_BLOCK) == com.l7defense.module.PenaltyAction.NOTIFY) {
+                    if (modMgr.getPenalty(com.l7defense.module.DefenseModule.GEYSER_BLOCK) == com.l7defense.module.PenaltyAction.NOTIFY) {
                         securityManager.handlePreLoginViolation(event, com.l7defense.module.DefenseModule.GEYSER_BLOCK, verifyReason);
                     } else {
                         needsVerification = true;
@@ -196,39 +196,41 @@ public final class ConnectionListener implements Listener {
             }
 
             // ── 4. Ping-before-Join 검사 ──────────────────
-            if (pingBeforeJoin && securityManager.getModuleManager().isEnabled(com.l7defense.module.DefenseModule.PING) && (!pingOnlyUnderAttack || securityManager.isUnderAttack())) {
+            if (pingBeforeJoin && modMgr.isEnabled(com.l7defense.module.DefenseModule.PING) && (!pingOnlyUnderAttack || isAttack)) {
                 if (!securityManager.hasPingedRecently(ip)) {
                     needsVerification = true;
                     verifyReason = "Ping 기록 없음";
-                    // KICK 또는 BAN 설정 시 강제 처리
-                    if (securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.PING) != com.l7defense.module.PenaltyAction.NOTIFY) {
+                    if (modMgr.getPenalty(com.l7defense.module.DefenseModule.PING) != com.l7defense.module.PenaltyAction.NOTIFY) {
                         securityManager.handlePreLoginViolation(event, com.l7defense.module.DefenseModule.PING, verifyReason);
                         if (event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED) return;
                     }
                 }
             }
 
-            // ── 5. 봇 닉네임 필터 (v1.4 엔트로피 추가) ──────
-            if (botFilterEnabled && !needsVerification && securityManager.getModuleManager().isEnabled(com.l7defense.module.DefenseModule.ENTROPY) && !nameWhitelisted) {
+            // ── 5. 봇 닉네임 필터 (v1.4 엔트로피 추가 — PING 미기록과 무관하게 독립 실행) ──────
+            if (botFilterEnabled && modMgr.isEnabled(com.l7defense.module.DefenseModule.ENTROPY) && !nameWhitelisted) {
                 if (com.l7defense.util.NameEntropyChecker.isRandomBotName(playerName)) {
                     securityManager.recordSuspiciousName(ip);
                     needsVerification = true;
-                    forceGuiCaptcha = true; // 무작위 닉네임은 무조건 GUI 캡챠로 승격
+                    forceGuiCaptcha = true;
                     verifyReason = "무작위 봇/알트 닉네임 의심";
-                    if (securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.ENTROPY) != com.l7defense.module.PenaltyAction.NOTIFY) {
+                    if (modMgr.getPenalty(com.l7defense.module.DefenseModule.ENTROPY) != com.l7defense.module.PenaltyAction.NOTIFY) {
                         securityManager.handlePreLoginViolation(event, com.l7defense.module.DefenseModule.ENTROPY, verifyReason);
                         if (event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED) return;
                     }
                 }
             }
 
-            // ── 6. GeoIP & Anti-VPN 필터 (v1.4) ─────────────
-            if (!needsVerification && securityManager.getModuleManager().isEnabled(com.l7defense.module.DefenseModule.VPN)) {
-                if (securityManager.isRestrictedGeoIp(ip, vpnEnabled && (!vpnOnlyUnderAttack || isAttack), isAttack)) {
+            // ── 6. GeoIP & Anti-VPN 필터 (VPN 모듈과 공격 시 해외 IP 락다운 분리) ─────────────
+            boolean runVpnCheck = vpnEnabled && modMgr.isEnabled(com.l7defense.module.DefenseModule.VPN) && (!vpnOnlyUnderAttack || isAttack);
+            boolean runForeignCheck = isAttack;
+            if (runVpnCheck || runForeignCheck) {
+                if (securityManager.isRestrictedGeoIp(ip, runVpnCheck, runForeignCheck)) {
                     needsVerification = true;
                     forceGuiCaptcha = true;
                     verifyReason = "제한된 국가/VPN/데이터센터";
-                    if (securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.VPN) != com.l7defense.module.PenaltyAction.NOTIFY) {
+                    if (modMgr.isEnabled(com.l7defense.module.DefenseModule.VPN)
+                            && modMgr.getPenalty(com.l7defense.module.DefenseModule.VPN) != com.l7defense.module.PenaltyAction.NOTIFY) {
                         securityManager.handlePreLoginViolation(event, com.l7defense.module.DefenseModule.VPN, verifyReason);
                         if (event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED) return;
                     }
