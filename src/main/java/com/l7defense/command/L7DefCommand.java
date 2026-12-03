@@ -246,7 +246,99 @@ public class L7DefCommand implements CommandExecutor, TabCompleter {
             return true;
         }
 
-        sender.sendMessage("§c알 수 없는 명령어입니다. §7(/l7def <gui|status|alert|modules|toggle|penalty|xray|unban|test|reload>)");
+        if (args[0].equalsIgnoreCase("vl")) {
+            com.l7defense.anticheat.ViolationTracker tracker = (plugin instanceof com.l7defense.L7DefensePlugin l7)
+                    ? l7.getViolationTracker() : null;
+            if (tracker == null) {
+                sender.sendMessage("§c[L7-AC] 안티치트 트래커가 초기화되지 않았습니다.");
+                return true;
+            }
+            if (args.length >= 3 && args[1].equalsIgnoreCase("reset")) {
+                org.bukkit.entity.Player target = org.bukkit.Bukkit.getPlayerExact(args[2]);
+                if (target == null) {
+                    sender.sendMessage("§c온라인 상태인 플레이어를 찾을 수 없습니다: " + args[2]);
+                    return true;
+                }
+                tracker.resetViolations(target.getUniqueId());
+                sender.sendMessage("§a[L7-AC] §f" + target.getName() + " §7의 안티치트 위반 점수(VL)를 초기화했습니다.");
+                return true;
+            }
+            org.bukkit.entity.Player target = null;
+            if (args.length >= 2) {
+                target = org.bukkit.Bukkit.getPlayerExact(args[1]);
+                if (target == null) {
+                    sender.sendMessage("§c온라인 상태인 플레이어를 찾을 수 없습니다: " + args[1]);
+                    return true;
+                }
+            } else if (sender instanceof org.bukkit.entity.Player p) {
+                target = p;
+            } else {
+                sender.sendMessage("§c사용법: /l7def vl <플레이어> 또는 /l7def vl reset <플레이어>");
+                return true;
+            }
+            java.util.Map<DefenseModule, Integer> vls = tracker.getAllViolations(target.getUniqueId());
+            sender.sendMessage("§b[L7-AC] §f" + target.getName() + " §7위반 점수(VL) 현황:");
+            if (vls.isEmpty()) {
+                sender.sendMessage("§a  누적된 위반 기록이 없습니다.");
+            } else {
+                for (java.util.Map.Entry<DefenseModule, Integer> entry : vls.entrySet()) {
+                    int thresh = tracker.getConfig().getVlThreshold(entry.getKey());
+                    sender.sendMessage("§7  - §e" + entry.getKey().getId() + "§7: §c" + entry.getValue() + "§7/" + thresh);
+                }
+            }
+            return true;
+        }
+
+        if (args[0].equalsIgnoreCase("logs")) {
+            com.l7defense.manager.ViolationLogManager logManager = (plugin instanceof com.l7defense.L7DefensePlugin l7)
+                    ? l7.getViolationLogManager() : null;
+            if (logManager == null) {
+                sender.sendMessage("§c[L7-Log] 위반 로그 매니저가 초기화되지 않았습니다.");
+                return true;
+            }
+            String playerFilter = null;
+            int limit = 10;
+            if (args.length >= 2) {
+                try {
+                    limit = Integer.parseInt(args[1]);
+                } catch (NumberFormatException e) {
+                    playerFilter = args[1];
+                    if (args.length >= 3) {
+                        try { limit = Integer.parseInt(args[2]); } catch (NumberFormatException ignored) {}
+                    }
+                }
+            }
+            var entries = logManager.getRecentLogs(playerFilter, limit);
+            sender.sendMessage("§b[L7 위반 로그] §7" + (playerFilter != null ? "플레이어: §f" + playerFilter : "전체 최근 기록")
+                    + " §7(최대 " + Math.max(1, Math.min(100, limit)) + "건)");
+            if (entries.isEmpty()) {
+                sender.sendMessage("§a  기록된 위반 로그가 없습니다.");
+            } else {
+                for (var entry : entries) {
+                    sender.sendMessage("§8[" + entry.timestamp() + "] §e" + entry.player()
+                            + " §7(§c" + entry.module() + "§7/§6" + entry.penalty() + "§7): §f" + entry.reason());
+                }
+            }
+            return true;
+        }
+
+        if (args[0].equalsIgnoreCase("discord")) {
+            com.l7defense.manager.DiscordWebhookManager discord = (plugin instanceof com.l7defense.L7DefensePlugin l7)
+                    ? l7.getDiscordWebhookManager() : null;
+            if (discord == null || !discord.isEnabled()) {
+                sender.sendMessage("§c[L7-Discord] Discord Webhook이 비활성화되어 있거나 URL이 설정되지 않았습니다. config.yml을 확인해주세요.");
+                return true;
+            }
+            if (args.length >= 2 && args[1].equalsIgnoreCase("test")) {
+                discord.sendTestMessage();
+                sender.sendMessage("§a[L7-Discord] 테스트 알림을 비동기로 전송했습니다. Discord 채널을 확인해주세요.");
+                return true;
+            }
+            sender.sendMessage("§b[L7-Discord] §aWebhook 활성화됨 §7(/l7def discord test 로 테스트 가능)");
+            return true;
+        }
+
+        sender.sendMessage("§c알 수 없는 명령어입니다. §7(/l7def <gui|status|alert|modules|toggle|penalty|xray|vl|logs|discord|unban|test|reload>)");
         return true;
     }
 
@@ -263,16 +355,36 @@ public class L7DefCommand implements CommandExecutor, TabCompleter {
             completions.add("toggle");
             completions.add("penalty");
             completions.add("xray");
+            completions.add("vl");
+            completions.add("logs");
+            completions.add("discord");
             completions.add("unban");
             completions.add("test");
             completions.add("reload");
         } else if (args.length == 2 && args[0].equalsIgnoreCase("alert")) {
             completions.add("global");
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("discord")) {
+            completions.add("test");
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("logs")) {
+            completions.add("10");
+            completions.add("20");
+            for (org.bukkit.entity.Player p : org.bukkit.Bukkit.getOnlinePlayers()) {
+                completions.add(p.getName());
+            }
         } else if (args.length == 2 && args[0].equalsIgnoreCase("xray")) {
             completions.add("engine2");
             completions.add("decoy");
             completions.add("clear");
             completions.add("status");
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("vl")) {
+            completions.add("reset");
+            for (org.bukkit.entity.Player p : org.bukkit.Bukkit.getOnlinePlayers()) {
+                completions.add(p.getName());
+            }
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("vl") && args[1].equalsIgnoreCase("reset")) {
+            for (org.bukkit.entity.Player p : org.bukkit.Bukkit.getOnlinePlayers()) {
+                completions.add(p.getName());
+            }
         } else if (args.length == 2 && (args[0].equalsIgnoreCase("toggle") || args[0].equalsIgnoreCase("penalty") || args[0].equalsIgnoreCase("test"))) {
             for (DefenseModule mod : DefenseModule.values()) {
                 completions.add(mod.getId());

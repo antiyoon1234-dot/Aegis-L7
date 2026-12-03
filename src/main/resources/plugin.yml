@@ -15,10 +15,13 @@ libraries:
 commands:
   l7def:
     description: L7 Defense 관리 명령어
-    usage: /l7def <gui|status|alert|modules|toggle|penalty|xray|unban|test|reload>
+    usage: /l7def <gui|status|alert|modules|toggle|penalty|xray|vl|logs|discord|unban|test|reload>
     permission: l7defense.admin
 
 permissions:
   l7defense.admin:
     description: L7 Defense 관리 권한
+    default: op
+  l7defense.bypass.anticheat:
+    description: 종합 안티치트 검사 예외 권한
     default: op

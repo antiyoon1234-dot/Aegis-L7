@@ -40,6 +40,9 @@ public final class L7DefensePlugin extends JavaPlugin {
     private com.l7defense.util.RedisManager redisManager;
     private com.l7defense.module.ModuleConfigManager moduleManager;
     private com.l7defense.manager.PacketAntiXrayManager packetAntiXrayManager;
+    private com.l7defense.anticheat.ViolationTracker violationTracker;
+    private com.l7defense.manager.DiscordWebhookManager discordWebhookManager;
+    private com.l7defense.manager.ViolationLogManager violationLogManager;
 
     @Override
     public void onEnable() {
@@ -253,6 +256,48 @@ public final class L7DefensePlugin extends JavaPlugin {
         lifecycles.add(antiXrayListener);
         pm.registerEvents(antiXrayListener, this);
 
+        // v2.1 종합 안티치트 (이동/전투/블록/타이머)
+        com.l7defense.anticheat.AntiCheatConfig antiCheatConfig = com.l7defense.anticheat.AntiCheatConfig.fromConfig(config);
+        com.l7defense.anticheat.ViolationTracker tracker = new com.l7defense.anticheat.ViolationTracker(securityManager, antiCheatConfig);
+        this.violationTracker = tracker;
+        lifecycles.add(tracker);
+        pm.registerEvents(tracker, this);
+
+        var movementAntiCheat = new com.l7defense.anticheat.MovementAntiCheatListener(securityManager, tracker);
+        var combatAntiCheat = new com.l7defense.anticheat.CombatAntiCheatListener(securityManager, tracker);
+        var blockAntiCheat = new com.l7defense.anticheat.BlockAntiCheatListener(securityManager, tracker);
+        var playerActionAntiCheat = new com.l7defense.anticheat.PlayerActionAntiCheatListener(securityManager, tracker);
+        lifecycles.add(movementAntiCheat);
+        lifecycles.add(combatAntiCheat);
+        lifecycles.add(blockAntiCheat);
+        lifecycles.add(playerActionAntiCheat);
+        pm.registerEvents(movementAntiCheat, this);
+        pm.registerEvents(combatAntiCheat, this);
+        pm.registerEvents(blockAntiCheat, this);
+        pm.registerEvents(playerActionAntiCheat, this);
+        logger.info("[모듈] 종합 안티치트(16종 이동/전투/블록/행동/타이머): 준비됨");
+
+        // v2.2 위반 로그 영구 기록 & Discord Webhook 실시간 알림
+        boolean logEnabled = config.getBoolean("violation-logging.enabled", true);
+        this.violationLogManager = new com.l7defense.manager.ViolationLogManager(
+                logger, getDataFolder() != null ? getDataFolder().toPath() : null, logEnabled
+        );
+        lifecycles.add(violationLogManager);
+        securityManager.setViolationLogManager(violationLogManager);
+
+        boolean discordEnabled = config.getBoolean("discord-webhook.enabled", false);
+        String discordUrl = config.getString("discord-webhook.url", "");
+        int discordInterval = config.getInt("discord-webhook.min-interval-seconds", 3);
+        boolean discordViolations = config.getBoolean("discord-webhook.notify-anticheat", true);
+        boolean discordAttack = config.getBoolean("discord-webhook.notify-attack", true);
+        String serverName = config.getString("discord-webhook.server-name", "Aegis-L7 Server");
+        this.discordWebhookManager = new com.l7defense.manager.DiscordWebhookManager(
+                logger, discordEnabled, discordUrl, discordInterval, discordViolations, discordAttack, serverName
+        );
+        lifecycles.add(discordWebhookManager);
+        securityManager.setDiscordWebhookManager(discordWebhookManager);
+        logger.info("[모듈] Discord Webhook 알림: " + (discordWebhookManager.isEnabled() ? "활성화" : "비활성화"));
+
         // v1.5 플러그인 채널 (Brand Timing)
         com.l7defense.listener.BrandTimingListener brandListener = new com.l7defense.listener.BrandTimingListener(this, securityManager, brandEn);
         lifecycles.add(brandListener);
@@ -305,12 +350,18 @@ public final class L7DefensePlugin extends JavaPlugin {
                 "attack-detection.denial-threshold", "attack-detection.window-seconds", "bot-filter.suspicious-threshold",
                 "post-login.packet-spam-filter.max-actions-per-sec",
                 "anti_xray.heuristics.min-total-blocks", "anti_xray.heuristics.min-rare-ores",
-                "anti_xray.packet-obfuscation.decoy-lifetime-seconds"}) {
+                "anti_xray.packet-obfuscation.decoy-lifetime-seconds",
+                "anti-cheat.vl-decay-seconds", "anti-cheat.movement.max-air-ticks",
+                "anti-cheat.movement.max-move-packets-per-sec"}) {
             if (config.contains(path) && config.getInt(path) < 1) throw new IllegalArgumentException(path + " must be positive");
         }
         if (config.contains("anti_xray.heuristics.rare-ore-ratio")) {
             double ratio = config.getDouble("anti_xray.heuristics.rare-ore-ratio");
             if (ratio <= 0.0 || ratio > 1.0) throw new IllegalArgumentException("anti_xray.heuristics.rare-ore-ratio must be in (0.0, 1.0]");
+        }
+        if (config.contains("anti-cheat.block.fast-break-tolerance")) {
+            double tol = config.getDouble("anti-cheat.block.fast-break-tolerance");
+            if (tol <= 0.0 || tol > 1.0) throw new IllegalArgumentException("anti-cheat.block.fast-break-tolerance must be in (0.0, 1.0]");
         }
         int min = config.getInt("advanced-heuristics.rejoin-verification.min-delay-seconds", 3);
         int max = config.getInt("advanced-heuristics.rejoin-verification.max-delay-seconds", 15);
@@ -341,4 +392,7 @@ public final class L7DefensePlugin extends JavaPlugin {
     public SecurityManager getSecurityManager() { return securityManager; }
     public AlertManager getAlertManager() { return alertManager; }
     public com.l7defense.manager.PacketAntiXrayManager getPacketAntiXrayManager() { return packetAntiXrayManager; }
+    public com.l7defense.anticheat.ViolationTracker getViolationTracker() { return violationTracker; }
+    public com.l7defense.manager.DiscordWebhookManager getDiscordWebhookManager() { return discordWebhookManager; }
+    public com.l7defense.manager.ViolationLogManager getViolationLogManager() { return violationLogManager; }
 }

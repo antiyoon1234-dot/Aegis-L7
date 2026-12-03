@@ -41,6 +41,12 @@ public final class TestServer implements AutoCloseable {
         when(server.getScheduler()).thenReturn(scheduler);
         when(server.getOnlinePlayers()).thenAnswer(call -> online);
         when(server.getLogger()).thenReturn(Logger.getAnonymousLogger());
+        when(server.getRegistry(any())).thenAnswer(call -> {
+            Class<?> type = call.getArgument(0);
+            Registry<?> reg = mock(Registry.class);
+            when(reg.get(any(NamespacedKey.class))).thenAnswer(c -> mock(type));
+            return reg;
+        });
         when(server.createProfile(any(UUID.class), anyString())).thenAnswer(call -> {
             var profile = mock(com.destroystokyo.paper.profile.PlayerProfile.class);
             when(profile.getId()).thenReturn(call.getArgument(0));

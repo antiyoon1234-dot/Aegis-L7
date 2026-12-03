@@ -205,6 +205,146 @@ dynamic-modules:
   anti_xray:
     enabled: true
     penalty: NOTIFY
+  anti_fly:
+    enabled: true
+    penalty: NOTIFY
+  anti_speed:
+    enabled: true
+    penalty: NOTIFY
+  anti_nofall:
+    enabled: true
+    penalty: NOTIFY
+  anti_jesus:
+    enabled: true
+    penalty: NOTIFY
+  anti_reach:
+    enabled: true
+    penalty: NOTIFY
+  anti_killaura:
+    enabled: true
+    penalty: NOTIFY
+  anti_fastbreak:
+    enabled: true
+    penalty: NOTIFY
+  anti_scaffold:
+    enabled: true
+    penalty: NOTIFY
+  anti_timer:
+    enabled: true
+    penalty: NOTIFY
+  anti_criticals:
+    enabled: true
+    penalty: NOTIFY
+  anti_velocity:
+    enabled: true
+    penalty: NOTIFY
+  anti_fastuse:
+    enabled: true
+    penalty: NOTIFY
+  anti_phase:
+    enabled: true
+    penalty: NOTIFY
+  anti_step:
+    enabled: true
+    penalty: NOTIFY
+  anti_invmove:
+    enabled: true
+    penalty: NOTIFY
+  anti_elytra:
+    enabled: true
+    penalty: NOTIFY
+
+# ─── v2.1 / v2.2 종합 안티치트 상세 설정 ───
+anti-cheat:
+  # true: 핵 감지 시 즉시 행동 차단(위치 복귀/타격 취소/설치·채굴 취소/낙하 데미지 적용)
+  cancel-actions: true
+  # 위반 점수(VL)가 자동 초기화(감쇠)되는 무위반 유지 시간 (초)
+  vl-decay-seconds: 60
+  # 동일 모듈 처벌/알림 재발동 쿨다운 (밀리초)
+  penalty-cooldown-ms: 5000
+
+  # 모듈별 처벌 발동 VL 임계치
+  vl-thresholds:
+    anti_fly: 5
+    anti_speed: 6
+    anti_nofall: 3
+    anti_jesus: 5
+    anti_reach: 4
+    anti_killaura: 4
+    anti_fastbreak: 5
+    anti_scaffold: 5
+    anti_timer: 6
+    anti_criticals: 4
+    anti_velocity: 4
+    anti_fastuse: 4
+    anti_phase: 4
+    anti_step: 5
+    anti_invmove: 4
+    anti_elytra: 5
+
+  movement:
+    # 중력 무시 체공(Hover/Glide) 판정 기준 공중 틱 수
+    max-air-ticks: 14
+    # 점프 이후 공중 상승 허용 틱 수
+    max-air-ascend-ticks: 4
+    # 기본 최대 수평 이동 속도 (블록/틱, 신속/얼음/영혼가속/지연은 자동 보정)
+    base-max-horizontal-speed: 0.78
+    # 수상 보행(Jesus) 판정 연속 틱 수
+    jesus-ticks-threshold: 6
+    # 초당 최대 허용 이동 패킷 수 (바닐라 20/s, 26/s 초과 시 Timer 의심)
+    max-move-packets-per-sec: 26
+    # 단일 틱 최대 상승 높이 (바닐라 계단/반블록 0.5625, 점프 강화 자동 보정)
+    max-step-height: 0.65
+    # 겉날개 무폭죽 최대 수평 활강 속도 (블록/틱)
+    max-elytra-horizontal-speed: 2.15
+    # 안티 넉백(Velocity) 판정 최소 밀림 비율 (기대 넉백의 15% 미만 이동 시 의심)
+    velocity-min-ratio: 0.15
+
+  combat:
+    # 서바이벌 기본 최대 공격 사거리 (블록, 바닐라 3.0 + 여유치)
+    max-reach: 3.45
+    # 핑 1ms당 추가 사거리 보정 (최대 300ms까지 적용)
+    reach-ping-compensation-per-ms: 0.0025
+    # 허용 최대 시야각 편차 (도, 이 각도 밖의 타격은 KillAura 의심)
+    max-attack-angle-degrees: 75.0
+    # MultiAura 판정 시간창 (ms) 및 동시 타격 대상 수
+    multi-aura-window-ms: 150
+    multi-aura-max-targets: 3
+
+  block:
+    # 바닐라 최소 채굴 시간 대비 허용 비율 (0.65 = 이론 최소 시간의 65% 미만이면 FastBreak)
+    fast-break-tolerance: 0.65
+    # 블록 파괴 최대 사거리 (블록)
+    max-block-reach: 5.6
+    # 초당 단단한 블록 최대 파괴 수 (초과 시 Nuker)
+    max-hard-breaks-per-sec: 14
+    # 발밑 설치 시 요구되는 최소 하향 시선 각도(Pitch) — 이보다 위를 보고 발밑 설치 시 Scaffold
+    scaffold-max-pitch: 30.0
+    # 질주(비은신) 중 초당 발밑 브릿징 설치 임계치
+    scaffold-max-bridge-per-sec: 10
+
+  item-use:
+    # 일반 음식/포션 최소 섭취 시간 (ms, 바닐라 1600ms)
+    min-food-consume-ms: 1050
+    # 풀차징 활 최소 당김 시간 (ms, 바닐라 1000ms)
+    min-full-bow-draw-ms: 600
+    # 초당 최대 활 발사 횟수
+    max-bow-shots-per-sec: 5
+
+# ─── v2.2 위반 로그 파일 저장 & 인게임 조회 (/l7def logs) ───
+violation-logging:
+  enabled: true
+
+# ─── v2.2 Discord Webhook 실시간 알림 ───
+discord-webhook:
+  enabled: false
+  # Discord 채널 설정 -> 연동 -> 웹후크 URL 입력
+  url: ""
+  # 알림 최소 전송 간격 (초, Discord Rate Limit 보호)
+  min-interval-seconds: 3
+  notify-anticheat: true
+  notify-attack: true
+  server-name: "Aegis-L7 Server"
 
 # 기본 검증 팩은 저장소에 포함된 빈 팩입니다. 자체 CDN을 사용하려면 URL과 실제 SHA-1을 함께 지정하세요.
 captcha:

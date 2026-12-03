@@ -97,6 +97,11 @@ public class SecurityManager {
     public void setRpCaptchaTrigger(java.util.function.Consumer<org.bukkit.entity.Player> trigger) { this.rpCaptchaTrigger = trigger; }
     public void setAlertManager(AlertManager alertManager) { this.alertManager = alertManager; }
 
+    private DiscordWebhookManager discordWebhookManager;
+    private ViolationLogManager violationLogManager;
+    public void setDiscordWebhookManager(DiscordWebhookManager discordWebhookManager) { this.discordWebhookManager = discordWebhookManager; }
+    public void setViolationLogManager(ViolationLogManager violationLogManager) { this.violationLogManager = violationLogManager; }
+
     public void challengeHeuristic(org.bukkit.entity.Player player, DefenseModule module, String reason) {
         if (closed || moduleManager == null || !moduleManager.isEnabled(module)) return;
         if (moduleManager.getPenalty(module) == com.l7defense.module.PenaltyAction.NOTIFY) {
@@ -192,6 +197,12 @@ public class SecurityManager {
         if (closed || moduleManager == null || !moduleManager.isEnabled(module)) return;
         var action = moduleManager.getPenalty(module);
         String ip = IpUtils.getIp(player);
+        if (violationLogManager != null) {
+            violationLogManager.logViolation(player.getName(), player.getUniqueId().toString(), ip, module, action, reason);
+        }
+        if (discordWebhookManager != null) {
+            discordWebhookManager.notifyViolation(player.getName(), ip, module, action, reason);
+        }
         // 비동기 이벤트(AsyncPlayerChatEvent 등)에서 호출될 수 있으므로,
         // 순수 Bukkit API (Kick, SendMessage)는 반드시 메인 스레드(Sync)에서 실행
         if (action == com.l7defense.module.PenaltyAction.BAN) {
@@ -465,7 +476,15 @@ public class SecurityManager {
         long recentBlocks = recentBlockEvents.estimatedSize();
         long recentDenials = recentDeniedEvents.estimatedSize();
 
-        underAttack = recentBlocks >= attackThreshold || recentDenials >= denialThreshold;
+        boolean wasUnderAttack = underAttack;
+        boolean nowUnderAttack = recentBlocks >= attackThreshold || recentDenials >= denialThreshold;
+        underAttack = nowUnderAttack;
+        if (!wasUnderAttack && nowUnderAttack && discordWebhookManager != null) {
+            discordWebhookManager.notifyAttack(
+                    "L7 DDoS 공격 방어 모드 활성화",
+                    "최근 차단 IP: " + recentBlocks + "건, 거부된 접속: " + recentDenials + "건"
+            );
+        }
     }
 
     // ── Getter / Stats ───────────────────────────────────────
