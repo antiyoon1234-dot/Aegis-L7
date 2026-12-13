@@ -82,13 +82,13 @@ public class AntiXrayListener implements Listener, AutoCloseable {
 
     private com.l7defense.manager.PacketAntiXrayManager packetAntiXrayManager;
 
-    // 기본 임계치 설정 (최소 채굴 수 12개, 최소 희귀광석 3개, 희귀광석 비율 20% 이상)
+    // 기본 임계치 설정 (최소 채굴 수 60개, 최소 희귀광석 10개, 희귀광석 비율 25% 이상 — 일반 광맥/동굴 오탐 방지)
     private final int minTotalBlocks;
     private final int minRareOres;
     private final double rareOreRatioThreshold;
 
     public AntiXrayListener(SecurityManager securityManager) {
-        this(securityManager, 12, 3, 0.20);
+        this(securityManager, 60, 10, 0.25);
     }
 
     public AntiXrayListener(SecurityManager securityManager, int minTotalBlocks, int minRareOres, double rareOreRatioThreshold) {
@@ -135,7 +135,7 @@ public class AntiXrayListener implements Listener, AutoCloseable {
             return;
         }
 
-        // 1. 패킷 허니팟(Decoy Trap) 검사: 가짜 다이아몬드 패킷을 투시하여 굴착한 경우 즉각 차단 및 경고
+        // 1. 패킷 허니팟(Decoy Trap) 검사: 가짜 다이아몬드 패킷을 투시하여 굴착한 경우 적발
         if (packetAntiXrayManager != null && packetAntiXrayManager.isDecoy(player, block.getLocation())) {
             event.setCancelled(true);
             packetAntiXrayManager.removeDecoy(player, block.getLocation());
@@ -150,6 +150,11 @@ public class AntiXrayListener implements Listener, AutoCloseable {
             packetAntiXrayManager.onBlockAction(player, block);
         }
 
+        // 관리자/우회 권한은 통계 기반 엑스레이 경고에서 제외 (허니팟 테스트는 위에서 정상 동작)
+        if (player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) {
+            return;
+        }
+
         String blockKey = getBlockKey(block);
 
         // 플레이어가 설치한 광석인 경우 캐시에서 제거하고 희귀 광석 집계에서 제외
@@ -159,7 +164,27 @@ public class AntiXrayListener implements Listener, AutoCloseable {
             return;
         }
 
+        // 동굴 벽면에 이미 자연 노출(공기/물에 2면 이상 인접)된 희귀 광석은 정상 동굴 탐험 오탐 방지를 위해 통계 집계에서 제외
+        if (RARE_ORES.contains(block.getType()) && isNaturallyExposedInCave(block)) {
+            return;
+        }
+
         processMiningAction(player, block.getType(), block.getWorld().getName(), block.getX(), block.getY(), block.getZ());
+    }
+
+    private static boolean isNaturallyExposedInCave(Block block) {
+        int exposedFaces = 0;
+        for (org.bukkit.block.BlockFace face : new org.bukkit.block.BlockFace[]{
+                org.bukkit.block.BlockFace.UP, org.bukkit.block.BlockFace.DOWN,
+                org.bukkit.block.BlockFace.NORTH, org.bukkit.block.BlockFace.SOUTH,
+                org.bukkit.block.BlockFace.EAST, org.bukkit.block.BlockFace.WEST}) {
+            Block rel = block.getRelative(face);
+            if (rel != null && (rel.getType().isAir() || rel.isLiquid())) {
+                exposedFaces++;
+                if (exposedFaces >= 2) return true;
+            }
+        }
+        return false;
     }
 
     public boolean processMiningAction(Player player, Material material, String worldName, int x, int y, int z) {

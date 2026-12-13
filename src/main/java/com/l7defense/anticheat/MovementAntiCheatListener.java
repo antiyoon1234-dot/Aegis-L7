@@ -103,8 +103,10 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         int jesusTicks;
         int elytraAscendTicks;
         double trackedFallDistance;
+        double maxObservedFallDistance;
         double lastDeltaY;
         long lastMoveTimeMs;
+        long lastFallDamageMs;
         long graceUntilMs;
         long fireworkGraceUntilMs;
         final Deque<Long> moveTimestamps = new ArrayDeque<>();
@@ -124,6 +126,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             jesusTicks = 0;
             elytraAscendTicks = 0;
             trackedFallDistance = 0.0;
+            maxObservedFallDistance = 0.0;
         }
 
         void clearPendingKb() {
@@ -208,7 +211,8 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                         state.pendingKbMag = mag;
                         state.observedKbProgress = 0.0;
                         state.pendingKbTicks = 0;
-                        state.pendingKbExpiresMs = now + 500L;
+                        int ping = Math.min(300, Math.max(0, player.getPing()));
+                        state.pendingKbExpiresMs = now + 600L + (ping * 2L);
                     }
                 }
             }
@@ -217,8 +221,17 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onDamage(EntityDamageEvent event) {
-        if (!KNOCKBACK_DAMAGE_CAUSES.contains(event.getCause())) return;
         if (event.getEntity() instanceof Player player) {
+            if (event.getCause() == EntityDamageEvent.DamageCause.FALL) {
+                MovementState state = getOnlineState(player);
+                if (state != null) {
+                    synchronized (state) {
+                        state.lastFallDamageMs = clock.getAsLong();
+                    }
+                }
+                return;
+            }
+            if (!KNOCKBACK_DAMAGE_CAUSES.contains(event.getCause())) return;
             MovementState state = getOnlineState(player);
             if (state == null) return;
             synchronized (state) {
@@ -354,22 +367,29 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                 if (checkNoFall && !inGrace && !env.negatesFallDamage
                         && !player.hasPotionEffect(PotionEffectType.SLOW_FALLING)
                         && !player.hasPotionEffect(PotionEffectType.LEVITATION)) {
-                    checkNoFallHack(player, state);
+                    checkNoFallHack(player, state, now);
                 }
                 state.airTicks = 0;
                 state.trackedFallDistance = 0.0;
+                state.maxObservedFallDistance = 0.0;
                 if (!env.inLiquid) {
                     state.lastSafePosition = SafePosition.from(to);
                 }
             } else if (env.inLiquid || env.onClimbable || env.inSlowingBlock) {
                 state.airTicks = 0;
                 state.trackedFallDistance = 0.0;
+                state.maxObservedFallDistance = 0.0;
             } else {
                 state.airTicks++;
+                double serverFall = player.getFallDistance();
+                if (serverFall > state.maxObservedFallDistance) {
+                    state.maxObservedFallDistance = serverFall;
+                }
                 if (dy < 0) {
                     state.trackedFallDistance += (-dy);
                 } else if (dy > 0) {
                     state.trackedFallDistance = 0.0;
+                    state.maxObservedFallDistance = 0.0;
                 }
             }
 
@@ -381,8 +401,8 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                 return;
             }
 
-            // 3. Phase / NoClip 체크
-            if (checkPhase && horizDist > 0.15) {
+            // 3. Phase / NoClip 체크 (수평 벽 관통만 검사 — 수직 필러링/끼임 오탐 방지)
+            if (checkPhase && horizDist > 0.30) {
                 if (checkPhaseHack(event, player, from, to)) {
                     state.lastDeltaY = dy;
                     return;
@@ -390,7 +410,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             }
 
             // 4. Step / HighJump 체크
-            if (checkStep && dy > 0.55 && !env.onClimbable && !env.inLiquid) {
+            if (checkStep && dy > 0.65 && !env.onClimbable && !env.inLiquid) {
                 if (checkStepHack(event, player, state, env, dy)) {
                     state.lastDeltaY = dy;
                     return;
@@ -414,7 +434,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             }
 
             // 7. Speed 체크
-            if (checkSpeed && horizDist > 0.25) {
+            if (checkSpeed && horizDist > 0.30) {
                 checkSpeedHack(event, player, state, env, horizDist, elapsedMs);
             }
 
@@ -472,6 +492,10 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         }
         World world = to.getWorld();
         if (world == null || !isChunkSafe(world, to.getBlockX(), to.getBlockZ())) return false;
+        // 출발 위치가 이미 블록 내부인 경우(끼임 탈출 시도) 오탐 방지
+        Material fromFeet = world.getBlockAt(from.getBlockX(), from.getBlockY(), from.getBlockZ()).getType();
+        if (isFullPhaseBlockingMaterial(fromFeet)) return false;
+
         Material feetMat = world.getBlockAt(to.getBlockX(), to.getBlockY(), to.getBlockZ()).getType();
         Material headMat = world.getBlockAt(to.getBlockX(), to.getBlockY() + 1, to.getBlockZ()).getType();
 
@@ -492,7 +516,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             return false;
         }
         int jumpAmp = getPotionAmplifier(player, PotionEffectType.JUMP);
-        double maxAllowedStep = config.getMaxStepHeight() + (jumpAmp >= 0 ? (jumpAmp + 1) * 0.14 : 0.0);
+        double maxAllowedStep = config.getMaxStepHeight() + (jumpAmp >= 0 ? (jumpAmp + 1) * 0.18 : 0.0);
 
         if (dy > maxAllowedStep) {
             if (config.isCancelActions()) {
@@ -524,7 +548,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
         if (dy > 0.35 && pitch > -10.0f) {
             state.elytraAscendTicks++;
-            if (state.elytraAscendTicks >= 5) {
+            if (state.elytraAscendTicks >= 6) {
                 if (config.isCancelActions()) {
                     event.setTo(event.getFrom());
                 }
@@ -540,14 +564,15 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
     private boolean checkTimerHack(PlayerMoveEvent event, Player player, MovementState state, long now) {
         Deque<Long> ts = state.moveTimestamps;
-        while (!ts.isEmpty() && now - ts.peekFirst() > 2000L) {
+        // 3초 슬라이딩 윈도우로 단발성 네트워크 패킷 버스트(랙 스파이크) 오탐 방지
+        while (!ts.isEmpty() && now - ts.peekFirst() > 3000L) {
             ts.pollFirst();
         }
         ts.addLast(now);
 
-        int limitInTwoSec = config.getMaxMovePacketsPerSec() * 2;
-        if (ts.size() > limitInTwoSec) {
-            double pps = ts.size() / 2.0;
+        int limitInThreeSec = config.getMaxMovePacketsPerSec() * 3;
+        if (ts.size() > limitInThreeSec) {
+            double pps = ts.size() / 3.0;
             ts.clear();
             if (config.isCancelActions()) {
                 event.setTo(event.getFrom());
@@ -568,8 +593,8 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         int jumpBoostAmp = getPotionAmplifier(player, PotionEffectType.JUMP);
         int allowedAscendTicks = config.getMaxAirAscendTicks() + (jumpBoostAmp >= 0 ? (jumpBoostAmp + 1) * 3 : 0);
 
-        boolean invalidAscend = state.airTicks > allowedAscendTicks && dy > 0.05;
-        boolean invalidHover = state.airTicks > config.getMaxAirTicks() && dy >= -0.08;
+        boolean invalidAscend = state.airTicks > allowedAscendTicks && dy > 0.06;
+        boolean invalidHover = state.airTicks > config.getMaxAirTicks() && dy >= -0.04;
 
         if (invalidAscend || invalidHover) {
             int ticks = state.airTicks;
@@ -585,25 +610,27 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         return false;
     }
 
-    private void checkNoFallHack(Player player, MovementState state) {
+    private void checkNoFallHack(Player player, MovementState state, long now) {
         double tracked = state.trackedFallDistance;
-        if (tracked < 4.0) return;
+        if (tracked < 5.0) return;
 
-        float reported = player.getFallDistance();
-        if (reported < tracked * 0.5) {
+        // 실제 낙하 데미지를 방금 받았거나 낙하 도중 서버가 정상적인 fallDistance를 관측했다면 오탐 방지
+        if ((now - state.lastFallDamageMs) <= 500L) return;
+        double observed = Math.max(state.maxObservedFallDistance, player.getFallDistance());
+        if (observed < tracked * 0.4 && observed < 1.5) {
             int featherLevel = getBootsEnchantLevel(player, Enchantment.PROTECTION_FALL);
             double expectedDamage = calculateExpectedFallDamage(tracked, featherLevel);
             if (config.isCancelActions() && expectedDamage > 0.0) {
                 player.damage(expectedDamage);
             }
-            String reason = String.format(Locale.ROOT, "낙하 데미지 무시(NoFall) 감지 (실제 낙하: %.1fm, 보고: %.1fm)", tracked, reported);
+            String reason = String.format(Locale.ROOT, "낙하 데미지 무시(NoFall) 감지 (실제 낙하: %.1fm, 최대 관측: %.1fm)", tracked, observed);
             violationTracker.recordViolation(player, DefenseModule.ANTI_NOFALL, 1, reason);
         }
     }
 
     private boolean checkJesusHack(PlayerMoveEvent event, Player player, MovementState state,
                                    EnvironmentInfo env, double horizDist, double dy) {
-        if (!env.onLiquidSurface || env.hasSolidSupport || player.isSwimming()) {
+        if (!env.onLiquidSurface || env.hasSolidSupport || player.isSwimming() || player.isInWater()) {
             state.jesusTicks = 0;
             return false;
         }
@@ -612,7 +639,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             return false;
         }
 
-        if (horizDist > 0.12 && Math.abs(dy) < 0.035) {
+        if (horizDist > 0.14 && Math.abs(dy) < 0.03) {
             state.jesusTicks++;
             if (state.jesusTicks >= config.getJesusTicksThreshold()) {
                 if (config.isCancelActions()) {
@@ -650,7 +677,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
         if (horizDist > maxAllowed) {
             state.speedBuffer++;
-            if (state.speedBuffer >= 2) {
+            if (state.speedBuffer >= 4) {
                 if (config.isCancelActions()) {
                     event.setTo(resolveSetback(state, event.getFrom()));
                 }
@@ -785,6 +812,12 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                         || isPartialGroundSupport(feetType)
                         || belowType == Material.LILY_PAD || feetType == Material.LILY_PAD) {
                     info.hasSolidSupport = true;
+                } else {
+                    // 울타리/담장/울타리 문은 높이가 1.5블록이므로 by-2 지지 여부도 함께 검사 (울타리 위 Fly 오탐 방지)
+                    Block twoBelow = world.getBlockAt(x, by - 2, z);
+                    if (twoBelow != null && isTallSupport(twoBelow.getType())) {
+                        info.hasSolidSupport = true;
+                    }
                 }
                 if (isWaterOrLiquid(feet)) {
                     liquidAtFeet = true;
@@ -849,6 +882,12 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         String name = mat.name();
         return name.endsWith("_SLAB") || name.endsWith("_CARPET") || name.endsWith("_BED")
                 || name.endsWith("_STAIRS") || name.endsWith("_TRAPDOOR");
+    }
+
+    private static boolean isTallSupport(Material mat) {
+        if (mat == null || mat.isAir()) return false;
+        String name = mat.name();
+        return name.endsWith("_FENCE") || name.endsWith("_WALL") || name.endsWith("_FENCE_GATE");
     }
 
     private static boolean isClimbable(Material mat) {

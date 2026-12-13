@@ -104,9 +104,15 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
         long now = clock.getAsLong();
         synchronized (state) {
             if (type == Material.BOW) {
-                state.bowDrawStartMs = now;
+                // 우클릭 유지 중 반복 발생하는 PlayerInteractEvent가 활 당김 시작 시각을 덮어쓰는 오탐 방지
+                if (state.bowDrawStartMs <= 0L || (now - state.bowDrawStartMs) > 5000L) {
+                    state.bowDrawStartMs = now;
+                }
             } else if (type.isEdible() || type == Material.POTION || type == Material.MILK_BUCKET || type == Material.HONEY_BOTTLE) {
-                state.consumeStartMs = now;
+                // 우클릭 유지 중 반복 발생하는 PlayerInteractEvent가 음식 섭취 시작 시각을 덮어쓰는 오탐 방지
+                if (state.consumeStartMs <= 0L || (now - state.consumeStartMs) > 2500L) {
+                    state.consumeStartMs = now;
+                }
             }
         }
     }
@@ -222,7 +228,7 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
             synchronized (state) {
                 state.containerOpen = true;
                 state.consecutiveMoveTicks = 0;
-                state.invMoveGraceUntilMs = clock.getAsLong() + 600L;
+                state.invMoveGraceUntilMs = clock.getAsLong() + 1200L;
             }
         }
     }
@@ -278,7 +284,7 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
         long now = clock.getAsLong();
 
         synchronized (state) {
-            if (horiz > 0.14) {
+            if (horiz > 0.18) {
                 state.lastHorizMoveMs = now;
                 state.consecutiveMoveTicks++;
 
@@ -289,7 +295,7 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
                     if (atFeet == Material.WATER || below == Material.ICE || below == Material.PACKED_ICE || below == Material.BLUE_ICE) {
                         return;
                     }
-                    if (state.consecutiveMoveTicks >= 4) {
+                    if (state.consecutiveMoveTicks >= 8) {
                         if (config.isCancelActions()) {
                             event.setTo(from);
                             player.closeInventory();

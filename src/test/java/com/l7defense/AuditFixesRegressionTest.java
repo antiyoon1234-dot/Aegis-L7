@@ -197,7 +197,7 @@ class AuditFixesRegressionTest {
             when(poison.getEntity()).thenReturn(player);
             listener.onDamage(poison);
 
-            for (int i = 0; i < 8; i++) {
+            for (int i = 0; i < 11; i++) {
                 now.addAndGet(50L);
                 listener.onMove(new PlayerMoveEvent(player,
                         new Location(world, 0.2, 65.0 + i * 0.4, 0),
@@ -283,5 +283,47 @@ class AuditFixesRegressionTest {
         var badTol = new org.bukkit.configuration.file.YamlConfiguration();
         badTol.set("anti-cheat.block.fast-break-tolerance", 1.5);
         assertThrows(IllegalArgumentException.class, () -> L7Config.validate(badTol));
+    }
+
+    @Test
+    void legitimateMiningAndRepeatedRightClickEatingDoNotFalsePositive() throws Exception {
+        try (var env = new TestServer()) {
+            when(env.modules.isEnabled(any())).thenReturn(true);
+            when(env.modules.getPenalty(any())).thenReturn(PenaltyAction.NOTIFY);
+
+            // 1. Mining 10 stone + 6-diamond vein must NOT trigger default Anti-Xray (minTotal=60, minRare=10)
+            var xray = new com.l7defense.listener.AntiXrayListener(env.security);
+            var miner = env.player(UUID.randomUUID());
+            for (int i = 0; i < 10; i++) {
+                assertFalse(xray.processMiningAction(miner, Material.STONE, "world", i, -50, 0));
+            }
+            for (int i = 0; i < 6; i++) {
+                assertFalse(xray.processMiningAction(miner, Material.DEEPSLATE_DIAMOND_ORE, "world", i, -50, 1));
+            }
+            xray.close();
+
+            // 2. Repeated right-click events while legitimately eating for 1600ms must NOT trigger FastEat
+            AtomicLong now = new AtomicLong(50_000L);
+            var tracker = new ViolationTracker(env.security, AntiCheatConfig.defaults(), now::get);
+            var actionListener = new com.l7defense.anticheat.PlayerActionAntiCheatListener(env.security, tracker, now::get);
+            var eater = env.player(UUID.randomUUID());
+            when(eater.getGameMode()).thenReturn(GameMode.SURVIVAL);
+
+            var steak = mock(org.bukkit.inventory.ItemStack.class);
+            when(steak.getType()).thenReturn(Material.COOKED_BEEF);
+            // Simulate right-click firing every 200ms while holding RMB for 1600ms
+            for (int i = 0; i < 8; i++) {
+                actionListener.onInteract(new org.bukkit.event.player.PlayerInteractEvent(
+                        eater, org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK, steak, null, org.bukkit.block.BlockFace.UP));
+                now.addAndGet(200L);
+            }
+            var consume = new org.bukkit.event.player.PlayerItemConsumeEvent(eater, steak, org.bukkit.inventory.EquipmentSlot.HAND);
+            actionListener.onConsume(consume);
+            assertFalse(consume.isCancelled(), "Legitimate 1600ms eat with repeated right-click events must NOT cancel");
+            assertEquals(0, tracker.getViolationLevel(eater.getUniqueId(), DefenseModule.ANTI_FASTUSE));
+
+            actionListener.close();
+            tracker.close();
+        }
     }
 }

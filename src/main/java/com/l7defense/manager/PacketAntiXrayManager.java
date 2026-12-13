@@ -44,7 +44,11 @@ public class PacketAntiXrayManager implements AutoCloseable {
         }
     }
 
-    public record DecoyEntry(Material fakeOre, long createdAt, long expiresAt) {
+    public record DecoyEntry(Material fakeOre, long createdAt, long expiresAt, boolean manual) {
+        public DecoyEntry(Material fakeOre, long createdAt, long expiresAt) {
+            this(fakeOre, createdAt, expiresAt, true);
+        }
+
         public boolean isExpired(long now) {
             return now >= expiresAt;
         }
@@ -171,8 +175,14 @@ public class PacketAntiXrayManager implements AutoCloseable {
             if (decoys != null) {
                 DecoyEntry entry = decoys.get(key);
                 if (entry != null) {
-                    long shortenedExpiry = Math.min(entry.expiresAt(), System.currentTimeMillis() + 15_000L);
-                    decoys.put(key, new DecoyEntry(entry.fakeOre(), entry.createdAt(), shortenedExpiry));
+                    if (!entry.manual()) {
+                        // 자동 배치 허니팟이 정상 채굴로 노출되면 즉시 원래 암석으로 복구하여 정상 유저 오탐 원천 차단
+                        decoys.remove(key);
+                        sendSafeRealBlockChange(player, key);
+                    } else {
+                        long shortenedExpiry = Math.min(entry.expiresAt(), System.currentTimeMillis() + 15_000L);
+                        decoys.put(key, new DecoyEntry(entry.fakeOre(), entry.createdAt(), shortenedExpiry, true));
+                    }
                 }
             }
         }
@@ -315,13 +325,17 @@ public class PacketAntiXrayManager implements AutoCloseable {
     }
 
     public void injectDecoy(Player player, Location loc, Material fakeOre, int lifetimeSec) {
+        injectDecoy(player, loc, fakeOre, lifetimeSec, true);
+    }
+
+    public void injectDecoy(Player player, Location loc, Material fakeOre, int lifetimeSec, boolean manual) {
         if (player == null || loc == null || fakeOre == null) return;
         BlockPosKey key = BlockPosKey.from(loc);
         if (key == null) return;
         long now = System.currentTimeMillis();
         long expiresAt = now + (lifetimeSec * 1000L);
         Map<BlockPosKey, DecoyEntry> decoys = activeDecoys.computeIfAbsent(player.getUniqueId(), k -> new ConcurrentHashMap<>());
-        decoys.put(key, new DecoyEntry(fakeOre, now, expiresAt));
+        decoys.put(key, new DecoyEntry(fakeOre, now, expiresAt, manual));
         if (Bukkit.getServer() != null) {
             try {
                 sendSafeBlockChange(player, key, fakeOre.createBlockData());
@@ -417,7 +431,7 @@ public class PacketAntiXrayManager implements AutoCloseable {
                 fakeOre = Material.DIAMOND_ORE;
             }
 
-            injectDecoy(player, new Location(world, targetX, targetY, targetZ), fakeOre);
+            injectDecoy(player, new Location(world, targetX, targetY, targetZ), fakeOre, decoyLifetimeSeconds, false);
             needed--;
         }
     }

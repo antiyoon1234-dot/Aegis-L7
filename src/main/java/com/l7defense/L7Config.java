@@ -181,9 +181,9 @@ public record L7Config(
                 config.getInt("anti_xray.packet-obfuscation.decoy-min-distance", 4),
                 config.getInt("anti_xray.packet-obfuscation.decoy-max-distance", 8),
                 config.getInt("anti_xray.packet-obfuscation.decoy-lifetime-seconds", 45),
-                config.getInt("anti_xray.heuristics.min-total-blocks", 12),
-                config.getInt("anti_xray.heuristics.min-rare-ores", 3),
-                config.getDouble("anti_xray.heuristics.rare-ore-ratio", 0.20),
+                config.getInt("anti_xray.heuristics.min-total-blocks", 60),
+                config.getInt("anti_xray.heuristics.min-rare-ores", 10),
+                config.getDouble("anti_xray.heuristics.rare-ore-ratio", 0.25),
 
                 AntiCheatConfig.fromConfig(config),
                 config.getBoolean("violation-logging.enabled", true),

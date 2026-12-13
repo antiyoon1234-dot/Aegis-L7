@@ -75,10 +75,10 @@ class MovementAntiCheatTest {
             Location ground = new Location(world, 0, 64, 0);
             listener.onMove(new PlayerMoveEvent(player, ground, new Location(world, 0.2, 64, 0)));
 
-            // Repeatedly ascend in midair beyond allowed ascend ticks (default 4)
+            // Repeatedly ascend in midair beyond allowed ascend ticks (default 8)
             boolean setbackOccurred = false;
             double y = 65.0;
-            for (int i = 0; i < 8; i++) {
+            for (int i = 0; i < 11; i++) {
                 Location from = new Location(world, 0.2, y, 0);
                 Location to = new Location(world, 0.2, y + 0.4, 0);
                 PlayerMoveEvent move = new PlayerMoveEvent(player, from, to);
@@ -168,8 +168,8 @@ class MovementAntiCheatTest {
             var tracker = new ViolationTracker(env.security, AntiCheatConfig.defaults());
             var listener = new MovementAntiCheatListener(env.security, tracker);
 
-            // Walk flat across water surface at Y=63 for 8 ticks
-            for (int i = 0; i < 8; i++) {
+            // Walk flat across water surface at Y=63 for 14 ticks (threshold = 12)
+            for (int i = 0; i < 14; i++) {
                 Location from = new Location(world, i * 0.25, 63.0, 0);
                 Location to = new Location(world, (i + 1) * 0.25, 63.0, 0);
                 listener.onMove(new PlayerMoveEvent(player, from, to));

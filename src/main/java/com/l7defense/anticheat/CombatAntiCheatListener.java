@@ -119,7 +119,7 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
 
         // 3. KillAura 검사 (시야각 / 벽 타격 / MultiAura)
         if (checkAura) {
-            if (distance > 1.2) {
+            if (distance > 1.8) {
                 double angleDeg = angleBetweenDegrees(eye.getDirection(), closestPoint.clone().subtract(eyeVec));
                 if (angleDeg > config.getMaxAttackAngleDegrees()) {
                     if (config.isCancelActions()) {
@@ -132,7 +132,7 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
                 }
             }
 
-            if (distance > 1.3 && isBlockedByOccludingWall(eye, box)) {
+            if (distance > 2.0 && isBlockedByOccludingWall(eye, box)) {
                 if (config.isCancelActions()) {
                     event.setCancelled(true);
                 }

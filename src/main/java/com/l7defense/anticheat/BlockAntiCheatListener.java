@@ -161,7 +161,8 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
             DigSession session = state.activeDig;
             state.activeDig = null;
 
-            if (expectedMinMs >= 200L) {
+            // 400ms 이상 소요되는 확실히 단단한 블록만 시간 검증 (고효율 도구/즉파 블록 오탐 방지)
+            if (expectedMinMs >= 400L) {
                 if (session != null
                         && session.worldName().equals(block.getWorld().getName())
                         && session.x() == block.getX()
@@ -227,23 +228,29 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
             return;
         }
 
-        boolean isUnderFeet = placed.getY() == pLoc.getBlockY() - 1
+        boolean isDirectlyUnderFeet = placed.getY() == pLoc.getBlockY() - 1
+                && placed.getX() == pLoc.getBlockX()
+                && placed.getZ() == pLoc.getBlockZ();
+
+        // 2-B. 정확히 본인 발 바로 아래(x, y-1, z)에 설치하면서 정면/위를 보는 경우(Silent Scaffold)
+        if (isDirectlyUnderFeet) {
+            float pitch = pLoc.getPitch();
+            if (pitch < config.getScaffoldMaxPitch()) {
+                if (config.isCancelActions()) {
+                    event.setCancelled(true);
+                }
+                String reason = String.format(Locale.ROOT, "스캐폴드(Scaffold) 시선 불일치 감지 (Pitch: %.1f° < %.1f°)",
+                        pitch, config.getScaffoldMaxPitch());
+                violationTracker.recordViolation(player, DefenseModule.ANTI_SCAFFOLD, 1, reason);
+                return;
+            }
+        }
+
+        boolean isUnderFeetArea = placed.getY() == pLoc.getBlockY() - 1
                 && Math.abs(placed.getX() - pLoc.getBlockX()) <= 1
                 && Math.abs(placed.getZ() - pLoc.getBlockZ()) <= 1;
 
-        if (!isUnderFeet) return;
-
-        // 2-B. 발밑을 보지 않고 설치 (Silent Scaffold)
-        float pitch = pLoc.getPitch();
-        if (pitch < config.getScaffoldMaxPitch()) {
-            if (config.isCancelActions()) {
-                event.setCancelled(true);
-            }
-            String reason = String.format(Locale.ROOT, "스캐폴드(Scaffold) 시선 불일치 감지 (Pitch: %.1f° < %.1f°)",
-                    pitch, config.getScaffoldMaxPitch());
-            violationTracker.recordViolation(player, DefenseModule.ANTI_SCAFFOLD, 1, reason);
-            return;
-        }
+        if (!isUnderFeetArea) return;
 
         // 2-C. 비은신 질주 초고속 브릿징
         if (player.isSprinting() && !player.isSneaking()) {

@@ -179,8 +179,9 @@ class ExtendedAntiCheatTest {
             when(player.getGameMode()).thenReturn(GameMode.SURVIVAL);
             when(player.getWorld()).thenReturn(world);
 
-            var tracker = new ViolationTracker(env.security, AntiCheatConfig.defaults());
-            var listener = new PlayerActionAntiCheatListener(env.security, tracker);
+            var now = new java.util.concurrent.atomic.AtomicLong(10_000L);
+            var tracker = new ViolationTracker(env.security, AntiCheatConfig.defaults(), now::get);
+            var listener = new PlayerActionAntiCheatListener(env.security, tracker, now::get);
 
             // 1. FastEat: right-click apple and immediately consume in 0ms
             ItemStack apple = mock(ItemStack.class);
@@ -206,12 +207,13 @@ class ExtendedAntiCheatTest {
             assertTrue(shoot.isCancelled(), "Instant full-charge bow shot should be cancelled");
             assertEquals(2, tracker.getViolationLevel(player.getUniqueId(), DefenseModule.ANTI_FASTUSE));
 
-            // 3. InvMove: open container, wait past grace (simulate via direct open + 4 moves after grace)
+            // 3. InvMove: open container, advance past 1200ms grace, move 8 sustained ticks
             InventoryOpenEvent openEvent = mock(InventoryOpenEvent.class);
             when(openEvent.getPlayer()).thenReturn(player);
             listener.onInventoryOpen(openEvent);
-            Thread.sleep(650L);
-            for (int i = 0; i < 4; i++) {
+            now.addAndGet(1300L);
+            for (int i = 0; i < 8; i++) {
+                now.addAndGet(50L);
                 Location from = new Location(world, i * 0.25, 64, 0);
                 Location to = new Location(world, (i + 1) * 0.25, 64, 0);
                 listener.onMove(new PlayerMoveEvent(player, from, to));
