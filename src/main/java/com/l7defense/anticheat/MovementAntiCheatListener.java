@@ -444,6 +444,11 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
             // 0. ElytraFly 체크
             if (player.isGliding()) {
+                state.airTicks = 0;
+                state.trackedFallDistance = 0.0;
+                state.maxObservedFallDistance = 0.0;
+                state.handRaisedSinceMs = 0L;
+                state.noSlowBuffer = 0;
                 long elapsedMs = state.lastMoveTimeMs > 0 ? Math.max(1L, now - state.lastMoveTimeMs) : 50L;
                 state.lastMoveTimeMs = now;
                 if (isModuleEnabled(DefenseModule.ANTI_ELYTRA)
@@ -484,6 +489,8 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             }
 
             if (horizDist < 1e-4 && Math.abs(dy) < 1e-4) {
+                state.speedBuffer = 0;
+                state.noSlowBuffer = 0;
                 return;
             }
 
@@ -503,11 +510,11 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                     checkNoFallHack(player, state, now);
                 }
                 state.airTicks = 0;
-                if (env.directlyOnGround) {
+                if (env.directlyOnGround || dy >= 0 || env.negatesFallDamage) {
                     state.trackedFallDistance = 0.0;
                     state.maxObservedFallDistance = 0.0;
                 }
-                if (!env.inLiquid) {
+                if (env.directlyOnGround && !env.inLiquid) {
                     state.lastSafePosition = SafePosition.from(to);
                 }
             } else if (env.inLiquid || env.onClimbable || env.inSlowingBlock) {
@@ -1007,7 +1014,8 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                         || isPartialGroundSupport(feetType)
                         || belowType == Material.LILY_PAD || feetType == Material.LILY_PAD) {
                     info.hasSolidSupport = true;
-                    if (dx == 0 && dz == 0 && yFrac < 0.25) {
+                    if (dx == 0 && dz == 0 && ((belowType.isSolid() && !belowType.isAir() && yFrac < 0.25)
+                            || isPartialGroundSupport(feetType))) {
                         info.directlyOnGround = true;
                     }
                 } else {

@@ -181,7 +181,12 @@ public class L7DefCommand implements CommandExecutor, TabCompleter {
         int lifetime = parseClampedInt(args, 3, pxManager.getDecoyLifetimeSeconds(), 5, 600);
 
         Location eye = player.getEyeLocation();
-        Vector dir = eye.getDirection().normalize();
+        Vector dir = eye.getDirection();
+        if (dir.lengthSquared() < 1e-6) {
+            player.sendMessage("§c[L7-AntiXray] 시선 방향을 확인할 수 없습니다.");
+            return;
+        }
+        dir.normalize();
         Location target = eye.clone().add(dir.multiply(dist));
         World world = player.getWorld();
         if (target.getBlockY() < world.getMinHeight() || target.getBlockY() >= world.getMaxHeight()) {
@@ -232,8 +237,12 @@ public class L7DefCommand implements CommandExecutor, TabCompleter {
     }
 
     private void handleModules(CommandSender sender) {
-        sender.sendMessage("§b[L7 방어 시스템 모듈 목록 (" + DefenseModule.values().length + "종)]");
         ModuleConfigManager configManager = securityManager.getModuleManager();
+        if (configManager == null) {
+            sender.sendMessage("§c[L7] 모듈 매니저가 초기화되지 않았습니다.");
+            return;
+        }
+        sender.sendMessage("§b[L7 방어 시스템 모듈 목록 (" + DefenseModule.values().length + "종)]");
         for (DefenseModule mod : DefenseModule.values()) {
             String status = configManager.isEnabled(mod) ? "§a[ON]" : "§c[OFF]";
             String pen = "§e" + configManager.getPenalty(mod).name();
@@ -246,13 +255,18 @@ public class L7DefCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§c사용법: /l7def toggle <모듈>");
             return;
         }
+        ModuleConfigManager configManager = securityManager.getModuleManager();
+        if (configManager == null) {
+            sender.sendMessage("§c[L7] 모듈 매니저가 초기화되지 않았습니다.");
+            return;
+        }
         DefenseModule mod = DefenseModule.fromId(args[1]);
         if (mod == null) {
             sender.sendMessage("존재하지 않는 모듈입니다.");
             return;
         }
-        boolean newState = !securityManager.getModuleManager().isEnabled(mod);
-        securityManager.getModuleManager().setEnabled(mod, newState);
+        boolean newState = !configManager.isEnabled(mod);
+        configManager.setEnabled(mod, newState);
         sender.sendMessage("§a[L7] §f" + mod.getId() + " §7모듈이 " + (newState ? "§a활성화" : "§c비활성화") + " §7되었습니다.");
     }
 
@@ -279,6 +293,11 @@ public class L7DefCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§c사용법: /l7def penalty <모듈> <BAN|KICK|NOTIFY>");
             return;
         }
+        ModuleConfigManager configManager = securityManager.getModuleManager();
+        if (configManager == null) {
+            sender.sendMessage("§c[L7] 모듈 매니저가 초기화되지 않았습니다.");
+            return;
+        }
         DefenseModule mod = DefenseModule.fromId(args[1]);
         if (mod == null) {
             sender.sendMessage("§c존재하지 않는 모듈입니다.");
@@ -286,7 +305,7 @@ public class L7DefCommand implements CommandExecutor, TabCompleter {
         }
         try {
             PenaltyAction action = PenaltyAction.valueOf(args[2].toUpperCase(Locale.ROOT));
-            securityManager.getModuleManager().setPenalty(mod, action);
+            configManager.setPenalty(mod, action);
             sender.sendMessage("§a모듈 '" + mod.getId() + "' 의 처벌 수위가 " + action.name() + "(으)로 변경되었습니다.");
         } catch (IllegalArgumentException e) {
             sender.sendMessage("§c잘못된 처벌 수위입니다. (BAN, KICK, NOTIFY 중 택 1)");

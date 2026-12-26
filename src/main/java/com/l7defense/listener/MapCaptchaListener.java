@@ -54,7 +54,10 @@ public final class MapCaptchaListener implements Listener, AutoCloseable {
             map = freeMaps.pollFirst();
             if (map == null) {
                 if (allMaps.size() >= 256) {
-                    if (securityManager.getModuleManager() != null && securityManager.getModuleManager().getPenalty(DefenseModule.MAP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
+                    var mm = securityManager.getModuleManager();
+                    if (mm != null && !mm.isEnabled(DefenseModule.MAP_CAPTCHA)) {
+                        securityManager.passMapCaptcha(player);
+                    } else if (mm != null && mm.getPenalty(DefenseModule.MAP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
                         securityManager.handleViolation(player, DefenseModule.MAP_CAPTCHA, "지도 캡챠 슬롯 포화 (주의 통과)");
                         securityManager.passMapCaptcha(player);
                     } else {
@@ -95,9 +98,14 @@ public final class MapCaptchaListener implements Listener, AutoCloseable {
         tasks.later(id, "timeout", 600L, target -> {
             if (activeCaptchas.get(id) != challenge) return;
             cleanup(target);
+            var mm = securityManager.getModuleManager();
+            if (mm != null && !mm.isEnabled(DefenseModule.MAP_CAPTCHA)) {
+                securityManager.passMapCaptcha(target);
+                return;
+            }
             securityManager.handleViolation(target, DefenseModule.MAP_CAPTCHA, "캡챠 30초 타임아웃 미인증");
             plugin.getLogger().warning("[L7 Defense] " + target.getName() + " 캡챠 30초 미인증 처리됨.");
-            if (securityManager.getModuleManager() != null && securityManager.getModuleManager().getPenalty(DefenseModule.MAP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
+            if (mm != null && mm.getPenalty(DefenseModule.MAP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
                 securityManager.passMapCaptcha(target);
             } else if (target.isOnline()) {
                 tasks.later(id, "retry", 20L, this::triggerMapCaptcha);
@@ -153,7 +161,7 @@ public final class MapCaptchaListener implements Listener, AutoCloseable {
             if (current == null || current.getType().isAir()) player.getInventory().setItem(0, challenge.saved);
             else player.getInventory().addItem(challenge.saved).values().forEach(item -> player.getWorld().dropItemNaturally(player.getLocation(), item));
         }
-        player.getInventory().setHeldItemSlot(challenge.heldSlot);
+        player.getInventory().setHeldItemSlot(Math.max(0, Math.min(8, challenge.heldSlot)));
         clearRenderers(challenge.map);
         synchronized (mapLock) {
             freeMaps.addLast(challenge.map);

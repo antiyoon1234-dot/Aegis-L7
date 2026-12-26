@@ -76,7 +76,7 @@ public final class L7DefensePlugin extends JavaPlugin {
         logger.info("═══════════════════════════════════════════");
 
         saveDefaultConfig();
-        initializeFromConfig();
+        initializeFromConfig(L7Config.load(getConfig()));
 
         long elapsed = System.currentTimeMillis() - startTime;
         logger.info("═══════════════════════════════════════════");
@@ -84,9 +84,8 @@ public final class L7DefensePlugin extends JavaPlugin {
         logger.info("═══════════════════════════════════════════");
     }
 
-    private void initializeFromConfig() {
+    private void initializeFromConfig(L7Config cfg) {
         Logger logger = getLogger();
-        L7Config cfg = L7Config.load(getConfig());
 
         this.moduleManager = new ModuleConfigManager(this);
         lifecycles.add(moduleManager);
@@ -107,6 +106,7 @@ public final class L7DefensePlugin extends JavaPlugin {
         );
         securityManager.setModules(firewallManager, geoIpManager);
         securityManager.setModuleManager(moduleManager);
+        securityManager.setWhitelistedIps(cfg.whitelistedIps());
 
         PluginManager pm = getServer().getPluginManager();
         PlayerSessions sessions = new PlayerSessions(this);
@@ -191,7 +191,7 @@ public final class L7DefensePlugin extends JavaPlugin {
         ViolationTracker tracker = new ViolationTracker(securityManager, cfg.antiCheat());
         tracker.setHealthGuard(healthGuard);
         this.violationTracker = tracker;
-        registerLifecycleListener(pm, tracker);
+        lifecycles.add(tracker);
 
         MovementAntiCheatListener movementAntiCheat = new MovementAntiCheatListener(securityManager, tracker);
         movementAntiCheat.seedOnlinePlayers(getServer().getOnlinePlayers(), 2500L);
@@ -232,13 +232,14 @@ public final class L7DefensePlugin extends JavaPlugin {
         registerIncomingChannel("wdl:control", wdlListener);
         registerIncomingChannel("worlddownloader:init", wdlListener);
 
+        final AlertManager currentAlerts = this.alertManager;
         pm.registerEvents(new Listener() {
             @EventHandler(priority = EventPriority.MONITOR)
             public void onJoin(PlayerJoinEvent e) { brandListener.recordJoin(e.getPlayer()); }
             @EventHandler
             public void onQuit(PlayerQuitEvent e) {
                 brandListener.recordQuit(e.getPlayer());
-                alertManager.removeMutedPlayer(e.getPlayer().getUniqueId());
+                currentAlerts.removeMutedPlayer(e.getPlayer().getUniqueId());
             }
         }, this);
 
@@ -266,8 +267,9 @@ public final class L7DefensePlugin extends JavaPlugin {
     public boolean reloadPlugin() {
         getLogger().info("[리로드] 설정 재적용 시작...");
         reloadConfig();
+        final L7Config cfg;
         try {
-            L7Config.validate(getConfig());
+            cfg = L7Config.load(getConfig());
         } catch (IllegalArgumentException ex) {
             getLogger().warning("[리로드] 기존 방어 설정 유지: " + ex.getMessage());
             return false;
@@ -277,7 +279,7 @@ public final class L7DefensePlugin extends JavaPlugin {
         getServer().getScheduler().cancelTasks(this);
         HandlerList.unregisterAll(this);
         getServer().getMessenger().unregisterIncomingPluginChannel(this);
-        initializeFromConfig();
+        initializeFromConfig(cfg);
         if (snapshot != null && securityManager != null) {
             securityManager.importSnapshot(snapshot);
         }

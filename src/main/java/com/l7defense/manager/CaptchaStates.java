@@ -20,19 +20,41 @@ public final class CaptchaStates implements AutoCloseable {
     }
 
     public void join(UUID id) {
+        if (id == null) return;
         DefenseModule module = pending.asMap().remove(id);
         if (module != null) active.put(id, module);
     }
 
-    public void start(UUID id, DefenseModule module) { active.putIfAbsent(id, module); }
+    public void start(UUID id, DefenseModule module) {
+        if (id == null || module == null) return;
+        active.putIfAbsent(id, module);
+    }
+
     public DefenseModule get(UUID id) {
+        if (id == null) return null;
         DefenseModule module = active.get(id);
         return module != null ? module : pending.getIfPresent(id);
     }
-    public boolean needs(UUID id, DefenseModule module) { return get(id) == module; }
-    public boolean pass(UUID id, DefenseModule module) { return active.remove(id, module); }
-    public void discardPending(UUID id) { pending.invalidate(id); }
-    public void quit(UUID id) { active.remove(id); pending.invalidate(id); }
+
+    public boolean needs(UUID id, DefenseModule module) {
+        return id != null && module != null && get(id) == module;
+    }
+
+    public boolean pass(UUID id, DefenseModule module) {
+        return id != null && module != null && active.remove(id, module);
+    }
+
+    public void discardPending(UUID id) {
+        if (id == null) return;
+        pending.invalidate(id);
+    }
+
+    public void quit(UUID id) {
+        if (id == null) return;
+        active.remove(id);
+        pending.invalidate(id);
+    }
+
     public void clear() { active.clear(); pending.invalidateAll(); }
     @Override public void close() { clear(); }
 }

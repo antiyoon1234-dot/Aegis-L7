@@ -14,6 +14,7 @@ import static org.mockito.Mockito.*;
 class ResourcePackVerifierTest {
     @Test void unrelatedPackCannotCompleteChallengeAndDownloadFailureDoesNotBan() throws Exception {
         try (var env = new TestServer(); var listener = new ResourcePackVerifier(env.plugin, env.security, true)) {
+            when(env.modules.isEnabled(DefenseModule.RP_CAPTCHA)).thenReturn(true);
             var player = env.player(UUID.randomUUID());
             env.security.getCaptchas().start(player.getUniqueId(), DefenseModule.RP_CAPTCHA);
             listener.onPlayerJoin(new PlayerJoinEvent(player, Component.empty()));

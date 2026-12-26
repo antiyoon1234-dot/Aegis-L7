@@ -59,10 +59,17 @@ public final class CaptchaListener implements Listener, AutoCloseable {
         if (!views.containsKey(playerId)) {
             tasks.later(playerId, "timeout", 20L * 15L, target -> {
                 if (securityManager.needsGuiCaptcha(playerId)) {
+                    var mm = securityManager.getModuleManager();
+                    if (mm != null && !mm.isEnabled(com.l7defense.module.DefenseModule.GUI_CAPTCHA)) {
+                        views.remove(playerId);
+                        securityManager.passGuiCaptcha(target);
+                        tasks.later(playerId, "close", 1L, Player::closeInventory);
+                        return;
+                    }
                     securityManager.offerCaptchaRetry(target);
                     views.remove(playerId);
-                    var penalty = securityManager.getModuleManager() != null
-                            ? securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.GUI_CAPTCHA)
+                    var penalty = mm != null
+                            ? mm.getPenalty(com.l7defense.module.DefenseModule.GUI_CAPTCHA)
                             : com.l7defense.module.PenaltyAction.KICK;
                     securityManager.handleViolation(target, com.l7defense.module.DefenseModule.GUI_CAPTCHA, "캡챠 인증 시간 초과");
                     if (penalty == com.l7defense.module.PenaltyAction.NOTIFY) {
@@ -120,15 +127,21 @@ public final class CaptchaListener implements Listener, AutoCloseable {
                 } else if (clicked != null && clicked.getType() == Material.RED_STAINED_GLASS_PANE) {
                     views.remove(playerId);
                     tasks.cancel(playerId);
-                    var penalty = securityManager.getModuleManager() != null
-                            ? securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.GUI_CAPTCHA)
+                    var mm = securityManager.getModuleManager();
+                    if (mm != null && !mm.isEnabled(com.l7defense.module.DefenseModule.GUI_CAPTCHA)) {
+                        securityManager.passGuiCaptcha(player);
+                        tasks.later(playerId, "close", 1L, Player::closeInventory);
+                        return;
+                    }
+                    var penalty = mm != null
+                            ? mm.getPenalty(com.l7defense.module.DefenseModule.GUI_CAPTCHA)
                             : com.l7defense.module.PenaltyAction.KICK;
                     securityManager.handleViolation(player, com.l7defense.module.DefenseModule.GUI_CAPTCHA, "잘못된 아이템 클릭");
                     if (penalty == com.l7defense.module.PenaltyAction.NOTIFY) {
                         securityManager.passGuiCaptcha(player);
                         tasks.later(playerId, "close", 1L, Player::closeInventory);
                     } else if (player.isOnline()) {
-                        if (securityManager.getModuleManager() == null) {
+                        if (mm == null) {
                             player.kick(Component.text("잘못된 아이템을 클릭했습니다. 다시 시도하세요.", NamedTextColor.RED));
                         }
                     }

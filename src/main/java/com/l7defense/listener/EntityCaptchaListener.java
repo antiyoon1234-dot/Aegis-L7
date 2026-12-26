@@ -134,8 +134,13 @@ public final class EntityCaptchaListener implements Listener, AutoCloseable {
         tasks.later(playerId, "timeout", 20L * 15L, targetPlayer -> {
             if (captchaEntities.get(playerId) != handle) return;
             remove(playerId);
+            var mm = securityManager.getModuleManager();
+            if (mm != null && !mm.isEnabled(com.l7defense.module.DefenseModule.ENTITY_CAPTCHA)) {
+                securityManager.passEntityCaptcha(targetPlayer);
+                return;
+            }
             securityManager.handleViolation(targetPlayer, com.l7defense.module.DefenseModule.ENTITY_CAPTCHA, "3D 캡챠 타임아웃");
-            if (securityManager.getModuleManager() != null && securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.ENTITY_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
+            if (mm != null && mm.getPenalty(com.l7defense.module.DefenseModule.ENTITY_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
                 securityManager.passEntityCaptcha(targetPlayer);
             } else if (targetPlayer.isOnline()) {
                 tasks.later(playerId, "retry", 20L, p -> {
@@ -181,8 +186,13 @@ public final class EntityCaptchaListener implements Listener, AutoCloseable {
     }
 
     private void retryUnavailable(Player player) {
+        var mm = securityManager.getModuleManager();
+        if (mm != null && !mm.isEnabled(com.l7defense.module.DefenseModule.ENTITY_CAPTCHA)) {
+            securityManager.passEntityCaptcha(player);
+            return;
+        }
         securityManager.offerCaptchaRetry(player);
-        if (securityManager.getModuleManager() != null && securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.ENTITY_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
+        if (mm != null && mm.getPenalty(com.l7defense.module.DefenseModule.ENTITY_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
             securityManager.handleViolation(player, com.l7defense.module.DefenseModule.ENTITY_CAPTCHA, "3D 캡챠 생성 불가 (주의 통과)");
             securityManager.passEntityCaptcha(player);
         } else {

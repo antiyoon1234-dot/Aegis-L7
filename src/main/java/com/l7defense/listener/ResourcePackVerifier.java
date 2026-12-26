@@ -73,7 +73,10 @@ public final class ResourcePackVerifier implements Listener, AutoCloseable {
             } catch (RuntimeException ex) {
                 pendingVerifications.remove(player.getUniqueId());
                 plugin.getLogger().warning("[L7] 리소스팩 전송 실패: " + ex.getMessage());
-                if (securityManager.getModuleManager() != null && securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.RP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
+                var mm = securityManager.getModuleManager();
+                if (mm != null && !mm.isEnabled(com.l7defense.module.DefenseModule.RP_CAPTCHA)) {
+                    securityManager.passResourcePackCaptcha(player);
+                } else if (mm != null && mm.getPenalty(com.l7defense.module.DefenseModule.RP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
                     securityManager.handleViolation(player, com.l7defense.module.DefenseModule.RP_CAPTCHA, "리소스팩 전송 불가 (주의 통과)");
                     securityManager.passResourcePackCaptcha(player);
                 } else {
@@ -89,7 +92,10 @@ public final class ResourcePackVerifier implements Listener, AutoCloseable {
                 if (pendingVerifications.remove(targetPlayer.getUniqueId(), requestId)) {
                     if (targetPlayer.isOnline()) {
                         plugin.getLogger().warning("[L7] 리소스팩 캡챠 타임아웃: " + targetPlayer.getName());
-                        if (securityManager.getModuleManager() != null && securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.RP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
+                        var mm = securityManager.getModuleManager();
+                        if (mm != null && !mm.isEnabled(com.l7defense.module.DefenseModule.RP_CAPTCHA)) {
+                            securityManager.passResourcePackCaptcha(targetPlayer);
+                        } else if (mm != null && mm.getPenalty(com.l7defense.module.DefenseModule.RP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
                             securityManager.handleViolation(targetPlayer, com.l7defense.module.DefenseModule.RP_CAPTCHA, "리소스팩 캡챠 타임아웃");
                             securityManager.passResourcePackCaptcha(targetPlayer);
                         } else {
@@ -125,8 +131,13 @@ public final class ResourcePackVerifier implements Listener, AutoCloseable {
                     break;
                 case DECLINED:
                     tasks.cancel(uuid); pendingVerifications.remove(uuid); // 봇이거나 거부한 유저 차단
+                    var declinedMm = securityManager.getModuleManager();
+                    if (declinedMm != null && !declinedMm.isEnabled(com.l7defense.module.DefenseModule.RP_CAPTCHA)) {
+                        securityManager.passResourcePackCaptcha(player);
+                        break;
+                    }
                     securityManager.handleViolation(player, com.l7defense.module.DefenseModule.RP_CAPTCHA, "리소스팩 캡챠 거부/실패");
-                    if (securityManager.getModuleManager() != null && securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.RP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
+                    if (declinedMm != null && declinedMm.getPenalty(com.l7defense.module.DefenseModule.RP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
                         securityManager.passResourcePackCaptcha(player);
                     } else {
                         player.kick(Component.text("서버 접속을 위해 리소스팩 수락이 필수입니다.", NamedTextColor.RED));
@@ -139,7 +150,10 @@ public final class ResourcePackVerifier implements Listener, AutoCloseable {
                 case DISCARDED:
                     tasks.cancel(uuid);
                     pendingVerifications.remove(uuid);
-                    if (securityManager.getModuleManager() != null && securityManager.getModuleManager().getPenalty(com.l7defense.module.DefenseModule.RP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
+                    var failedMm = securityManager.getModuleManager();
+                    if (failedMm != null && !failedMm.isEnabled(com.l7defense.module.DefenseModule.RP_CAPTCHA)) {
+                        securityManager.passResourcePackCaptcha(player);
+                    } else if (failedMm != null && failedMm.getPenalty(com.l7defense.module.DefenseModule.RP_CAPTCHA) == com.l7defense.module.PenaltyAction.NOTIFY) {
                         securityManager.handleViolation(player, com.l7defense.module.DefenseModule.RP_CAPTCHA, "리소스팩 다운로드/적용 실패");
                         securityManager.passResourcePackCaptcha(player);
                     } else {

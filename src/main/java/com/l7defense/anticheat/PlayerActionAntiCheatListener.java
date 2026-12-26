@@ -14,12 +14,14 @@ import org.bukkit.event.entity.EntityShootBowEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.player.PlayerVelocityEvent;
 import org.bukkit.inventory.ItemStack;
@@ -269,6 +271,30 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
         }
     }
 
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onRespawn(PlayerRespawnEvent event) {
+        resetStateForTransition(event.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onChangedWorld(PlayerChangedWorldEvent event) {
+        resetStateForTransition(event.getPlayer());
+    }
+
+    private void resetStateForTransition(Player player) {
+        if (player == null) return;
+        ActionState state = states.get(player.getUniqueId());
+        if (state == null) return;
+        synchronized (state) {
+            state.containerOpen = false;
+            state.consecutiveMoveTicks = 0;
+            state.consumeStartMs = 0L;
+            state.bowDrawStartMs = 0L;
+            state.sprintingClickCount = 0;
+            state.invMoveGraceUntilMs = Math.max(state.invMoveGraceUntilMs, clock.getAsLong() + 1500L);
+        }
+    }
+
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onMove(PlayerMoveEvent event) {
         if (event instanceof PlayerTeleportEvent) return;
@@ -293,9 +319,17 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
 
                 if (state.containerOpen) {
                     if (now < state.invMoveGraceUntilMs) return;
-                    Material below = to.getWorld().getBlockAt(to.getBlockX(), to.getBlockY() - 1, to.getBlockZ()).getType();
-                    Material atFeet = to.getWorld().getBlockAt(to.getBlockX(), to.getBlockY(), to.getBlockZ()).getType();
-                    if (atFeet == Material.WATER || below == Material.ICE || below == Material.PACKED_ICE || below == Material.BLUE_ICE) {
+                    if (player.isInWater()) return;
+                    org.bukkit.World world = to.getWorld();
+                    int bx = to.getBlockX();
+                    int by = to.getBlockY();
+                    int bz = to.getBlockZ();
+                    if (world.getUID() != null && !world.isChunkLoaded(bx >> 4, bz >> 4)) return;
+                    Material below = world.getBlockAt(bx, by - 1, bz).getType();
+                    Material atFeet = world.getBlockAt(bx, by, bz).getType();
+                    if (atFeet == Material.WATER || atFeet == Material.LAVA || atFeet == Material.BUBBLE_COLUMN
+                            || below == Material.ICE || below == Material.PACKED_ICE || below == Material.BLUE_ICE
+                            || below == Material.FROSTED_ICE || below == Material.BUBBLE_COLUMN || below == Material.LAVA) {
                         return;
                     }
                     if (state.consecutiveMoveTicks >= 8) {

@@ -30,9 +30,9 @@ public class AntiXrayListener implements Listener, AutoCloseable {
 
     private final SecurityManager securityManager;
 
-    // 플레이어가 직접 설치한 광석 캐시 (10분 만료, 최대 20,000개)
+    // 플레이어가 직접 설치한 광석 캐시 (60분 만료, 최대 20,000개 — 실크터치 채굴 후 기지 복귀 행운 재채굴 오탐 방지)
     private final Cache<String, Long> placedOres = Caffeine.newBuilder()
-            .expireAfterWrite(10, TimeUnit.MINUTES)
+            .expireAfterWrite(60, TimeUnit.MINUTES)
             .maximumSize(20_000)
             .build();
 
@@ -124,9 +124,12 @@ public class AntiXrayListener implements Listener, AutoCloseable {
         Player player = event.getPlayer();
         Block block = event.getBlock();
         if (player.getGameMode() == GameMode.CREATIVE || player.getGameMode() == GameMode.SPECTATOR) {
-            if (packetAntiXrayManager != null && packetAntiXrayManager.isDecoy(player, block.getLocation())) {
-                packetAntiXrayManager.removeDecoy(player, block.getLocation());
-                player.sendMessage("§e[L7-AntiXray] 크리에이티브 모드에서는 허니팟 적발이 생략됩니다. 서바이벌 모드에서 테스트해주세요.");
+            if (packetAntiXrayManager != null) {
+                if (packetAntiXrayManager.isDecoy(player, block.getLocation())) {
+                    packetAntiXrayManager.removeDecoy(player, block.getLocation());
+                    player.sendMessage("§e[L7-AntiXray] 크리에이티브 모드에서는 허니팟 적발이 생략됩니다. 서바이벌 모드에서 테스트해주세요.");
+                }
+                packetAntiXrayManager.revealAdjacentBlocks(player, block);
             }
             return;
         }

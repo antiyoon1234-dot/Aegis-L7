@@ -16,5 +16,15 @@ class HostnamesTest {
         assertFalse(IpUtils.isLiteral("attacker.example"));
         assertFalse(IpUtils.isLiteral("127.0.0.1 -j ACCEPT"));
         assertEquals("attacker.example", IpUtils.normalize("attacker.example"));
+        assertFalse(IpUtils.isLiteral("dead:beef:cafe"));
+        assertFalse(IpUtils.isLiteral("1:2:3"));
+        assertFalse(IpUtils.isLiteral(":::"));
+        assertFalse(IpUtils.isLiteral(":1"));
+        assertFalse(IpUtils.isLiteral("1:"));
+        assertTrue(IpUtils.isLiteral("::1"));
+        assertTrue(IpUtils.isLiteral("::ffff:192.168.1.1"));
+        assertTrue(IpUtils.isLiteral("2001:db8::1"));
+        assertEquals("127.0.0.1", IpUtils.normalize(" 127.0.0.1 "));
+        assertTrue(IpUtils.normalizeAll(null).isEmpty());
     }
 }

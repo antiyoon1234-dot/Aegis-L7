@@ -24,7 +24,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
-import java.util.stream.Stream;
 
 /**
  * 안티치트 및 보안 위반 로그 영구 저장(JSONL) + 인게임 빠른 조회 매니저.
@@ -154,19 +153,20 @@ public final class ViolationLogManager implements AutoCloseable {
     private void loadExistingTail() {
         if (!Files.exists(logFile)) return;
         Deque<String> tail = new ArrayDeque<>(MAX_MEMORY_ENTRIES);
-        try (Stream<String> lines = Files.lines(logFile, StandardCharsets.UTF_8)) {
-            lines.forEach(line -> {
+        try (java.io.BufferedReader reader = Files.newBufferedReader(logFile, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
                 String trimmed = line.trim();
-                if (trimmed.isEmpty()) return;
+                if (trimmed.isEmpty()) continue;
                 if (tail.size() >= MAX_MEMORY_ENTRIES) {
                     tail.pollFirst();
                 }
                 tail.addLast(trimmed);
-            });
+            }
             synchronized (ringBuffer) {
-                for (String line : tail) {
+                for (String entryLine : tail) {
                     try {
-                        LogEntry parsed = gson.fromJson(line, LogEntry.class);
+                        LogEntry parsed = gson.fromJson(entryLine, LogEntry.class);
                         if (parsed != null && parsed.player() != null) {
                             if (ringBuffer.size() >= MAX_MEMORY_ENTRIES) ringBuffer.pollFirst();
                             ringBuffer.addLast(parsed);
@@ -174,7 +174,7 @@ public final class ViolationLogManager implements AutoCloseable {
                     } catch (Exception ignored) {}
                 }
             }
-        } catch (IOException ex) {
+        } catch (IOException | java.io.UncheckedIOException ex) {
             if (logger != null) {
                 logger.warning("[L7-Log] 기존 위반 로그 로드 실패: " + ex.getMessage());
             }

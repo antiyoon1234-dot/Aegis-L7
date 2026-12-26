@@ -59,6 +59,10 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
         long now = System.currentTimeMillis();
         for (Player p : Bukkit.getOnlinePlayers()) {
             if (p.hasPermission("l7defense.admin") || p.hasPermission("l7defense.bypass.anticheat") || p.isDead() || !p.isValid()) continue;
+            org.bukkit.GameMode gm = p.getGameMode();
+            if (gm == org.bukkit.GameMode.CREATIVE || gm == org.bukkit.GameMode.SPECTATOR) continue;
+            if (com.l7defense.anticheat.ServerHealthGuard.isBedrockPlayer(p)) continue;
+            if (securityManager.getCaptchas() != null && securityManager.getCaptchas().get(p.getUniqueId()) != null) continue;
             Long lastCombat = lastCombatTime.get(p.getUniqueId());
             if (lastCombat == null || now - lastCombat > 5000L) continue;
             if (Math.random() < 0.25) {
@@ -79,6 +83,7 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
 
         UUID targetId = target.getUniqueId();
         target.getWorld().spawn(loc, Bat.class, bat -> {
+            if (!bat.isValid()) return;
             bat.setPersistent(false);
             bat.setInvisible(true);
             bat.setInvulnerable(false);
@@ -233,9 +238,11 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
 
     @Override public void close() {
         spawnTask.cancel();
-        for (UUID id : honeypotOwners.keySet()) {
-            var entity = Bukkit.getEntity(id);
-            if (entity != null) entity.remove();
+        if (Bukkit.getServer() != null) {
+            for (UUID id : honeypotOwners.keySet()) {
+                var entity = Bukkit.getEntity(id);
+                if (entity != null) entity.remove();
+            }
         }
         honeypotOwners.clear();
         clickHistory.clear();

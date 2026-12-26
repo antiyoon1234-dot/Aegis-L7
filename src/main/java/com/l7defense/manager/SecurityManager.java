@@ -100,8 +100,14 @@ public class SecurityManager {
 
     private DiscordWebhookManager discordWebhookManager;
     private ViolationLogManager violationLogManager;
+    private volatile java.util.Set<String> whitelistedIps = java.util.Set.of();
     public void setDiscordWebhookManager(DiscordWebhookManager discordWebhookManager) { this.discordWebhookManager = discordWebhookManager; }
     public void setViolationLogManager(ViolationLogManager violationLogManager) { this.violationLogManager = violationLogManager; }
+    public void setWhitelistedIps(java.util.Set<String> ips) {
+        this.whitelistedIps = (ips == null || ips.isEmpty())
+                ? java.util.Set.of()
+                : java.util.Set.copyOf(IpUtils.normalizeAll(ips));
+    }
 
     public void challengeHeuristic(org.bukkit.entity.Player player, DefenseModule module, String reason) {
         if (closed || moduleManager == null || !moduleManager.isEnabled(module)) return;
@@ -188,7 +194,9 @@ public class SecurityManager {
         } else {
             org.bukkit.plugin.Plugin pl = org.bukkit.plugin.java.JavaPlugin.getProvidingPlugin(getClass());
             if (pl != null && pl.isEnabled()) {
-                org.bukkit.Bukkit.getScheduler().runTask(pl, () -> applyViolation(player, module, reason));
+                org.bukkit.Bukkit.getScheduler().runTask(pl, () -> {
+                    if (player.isOnline()) applyViolation(player, module, reason);
+                });
             } else {
                 applyViolation(player, module, reason);
             }
@@ -370,6 +378,10 @@ public class SecurityManager {
 
     private void blockIpNormalized(String normalizedIp, String reason) {
         if (closed || !IpUtils.isLiteral(normalizedIp)) return;
+        if (whitelistedIps.contains(normalizedIp)) {
+            org.bukkit.Bukkit.getLogger().warning("[L7] 화이트리스트 IP(" + normalizedIp + ") 차단 요청 무시: " + reason);
+            return;
+        }
         Boolean previous = blockedIps.asMap().putIfAbsent(normalizedIp, Boolean.TRUE);
         if (previous == null) {
             if (redisManager != null) redisManager.publishBlock(normalizedIp);
@@ -386,6 +398,10 @@ public class SecurityManager {
     public void receiveRemoteBlock(String ip) {
         if (closed || !IpUtils.isLiteral(ip)) return;
         ip = IpUtils.normalize(ip);
+        if (whitelistedIps.contains(ip)) {
+            org.bukkit.Bukkit.getLogger().warning("[L7] 원격 차단 대상이 화이트리스트 IP(" + ip + ")이므로 무시합니다.");
+            return;
+        }
         if (blockedIps.asMap().putIfAbsent(ip, Boolean.TRUE) == null) {
             lifetimeBlockedCount.increment();
             recentBlockEvents.put(blockEventId.incrementAndGet(), ip);
@@ -571,13 +587,22 @@ public class SecurityManager {
     public int getBlockDurationMinutes() { return blockDurationMinutes; }
 
     public void simulateTest(org.bukkit.entity.Player player, com.l7defense.module.DefenseModule module) {
+        if (player == null || module == null || getModuleManager() == null) return;
         UUID id = player.getUniqueId();
         com.l7defense.module.PenaltyAction penalty = getModuleManager().getPenalty(module);
 
-                org.bukkit.plugin.Plugin plugin = org.bukkit.plugin.java.JavaPlugin.getProvidingPlugin(getClass());
+        org.bukkit.plugin.Plugin plugin = org.bukkit.plugin.java.JavaPlugin.getProvidingPlugin(getClass());
         if (plugin == null) return;
         org.bukkit.Bukkit.getScheduler().runTask(plugin, () -> {
             if (closed || !player.isOnline()) return;
+            if ((module == DefenseModule.GUI_CAPTCHA || module == DefenseModule.ENTITY_CAPTCHA
+                    || module == DefenseModule.RP_CAPTCHA || module == DefenseModule.MAP_CAPTCHA)
+                    && captchas.get(id) != null) {
+                player.sendMessage(net.kyori.adventure.text.Component.text(
+                        "[L7] 이미 진행 중인 캡챠가 있습니다. 완료 후 다시 테스트해주세요.",
+                        net.kyori.adventure.text.format.NamedTextColor.RED));
+                return;
+            }
             org.bukkit.Bukkit.getLogger().warning("[L7-Notify] " + player.getName() + " - " + module.getId() + " 테스트");
             for (org.bukkit.entity.Player p : org.bukkit.Bukkit.getOnlinePlayers()) {
                 if (p.isOp() || p.hasPermission("l7defense.admin") || p.hasPermission("l7defense.alerts")) {

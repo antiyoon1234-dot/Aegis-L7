@@ -13,7 +13,6 @@ import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import java.util.List;
 import java.util.Set;
 import java.util.logging.Logger;
-import java.util.regex.Pattern;
 
 /**
  * 접속 단계에서의 L7 방어 리스너.
@@ -47,21 +46,6 @@ public final class ConnectionListener implements Listener {
     private final com.github.benmanes.caffeine.cache.Cache<java.util.UUID, com.l7defense.module.DefenseModule> assignments =
             com.github.benmanes.caffeine.cache.Caffeine.newBuilder().maximumSize(10_000)
                     .expireAfterWrite(1, java.util.concurrent.TimeUnit.MINUTES).build();
-
-    private static final Pattern NUMERIC_IP_PATTERN = Pattern.compile("^[0-9.]+(:[0-9]+)?$");
-
-    private static final Pattern BOT_NAME_PATTERN = Pattern.compile(
-            String.join("|",
-                    "^(?:Bot|Slave|Attack)\\d{2,}$",
-                    "^(?:Player|User|Test|Guest)\\d{5,}$",
-                    "^[a-zA-Z]{1,2}\\d{6,}$",
-                    "^\\d{4,}[a-zA-Z]{1,2}$",
-                    "^[bcdfghjklmnpqrstvwxyz]{8,}$",
-                    "^(?:[a-zA-Z]\\d){4,}$",
-                    "^(?:[a-zA-Z0-9]{2}_){3,}"
-            ),
-            Pattern.CASE_INSENSITIVE
-    );
 
     // ── 킥 메시지 ──────────────────────────────────────────
     private static final Component KICK_RATE_LIMITED = Component.text()

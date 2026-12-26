@@ -123,9 +123,13 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
         Location eye = player.getEyeLocation();
         if (eye == null || eye.getWorld() != block.getWorld()) return;
 
-        // 1-A. 블록 파괴 사거리(Block Reach) 검사
-        Location blockCenter = block.getLocation().add(0.5, 0.5, 0.5);
-        double dist = eye.distance(blockCenter);
+        // 1-A. 블록 파괴 사거리(Block Reach) 검사 (블록 중심 +0.5 대신 AABB 최단거리 계산으로 모서리 오탐 제거)
+        int bx = block.getX(), by = block.getY(), bz = block.getZ();
+        double cx = Math.max(bx, Math.min(eye.getX(), bx + 1.0));
+        double cy = Math.max(by, Math.min(eye.getY(), by + 1.0));
+        double cz = Math.max(bz, Math.min(eye.getZ(), bz + 1.0));
+        double ddx = eye.getX() - cx, ddy = eye.getY() - cy, ddz = eye.getZ() - cz;
+        double dist = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
         if (dist > config.getMaxBlockReach()) {
             if (config.isCancelActions()) {
                 event.setCancelled(true);

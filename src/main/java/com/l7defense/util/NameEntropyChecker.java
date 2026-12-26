@@ -77,13 +77,15 @@ public final class NameEntropyChecker {
 
     private static int getDigitLetterTransitions(String s) {
         int transitions = 0;
-        boolean wasDigit = Character.isDigit(s.charAt(0));
-        for (int i = 1; i < s.length(); i++) {
-            boolean isDigit = Character.isDigit(s.charAt(i));
-            if (wasDigit != isDigit) {
+        Boolean wasDigit = null;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!Character.isLetterOrDigit(c)) continue;
+            boolean isDigit = Character.isDigit(c);
+            if (wasDigit != null && wasDigit != isDigit) {
                 transitions++;
-                wasDigit = isDigit;
             }
+            wasDigit = isDigit;
         }
         return transitions;
     }

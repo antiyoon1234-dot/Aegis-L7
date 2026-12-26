@@ -95,7 +95,7 @@ public class PacketAntiXrayManager implements AutoCloseable {
                                  int decoyLifetimeSeconds) {
         this.plugin = plugin;
         this.securityManager = securityManager;
-        this.logger = plugin.getLogger();
+        this.logger = plugin != null ? plugin.getLogger() : Logger.getLogger("PacketAntiXrayManager");
         this.enabled = enabled;
         this.clientMaskingEnabled = clientMaskingEnabled;
         this.decoysEnabled = decoysEnabled;
@@ -160,17 +160,27 @@ public class PacketAntiXrayManager implements AutoCloseable {
     public void revealAdjacentBlocks(Player player, Block brokenBlock) {
         if (player == null || brokenBlock == null) return;
         UUID actorId = player.getUniqueId();
-        List<Block> targets = new ArrayList<>(7);
-        targets.add(brokenBlock);
-        for (BlockFace face : FACES) {
-            Block neighbor = brokenBlock.getRelative(face);
-            if (neighbor != null) targets.add(neighbor);
+
+        // 깨진 블록 자체는 서버가 AIR를 전송하므로 구 블록 패킷을 보내지 않고 캐시에서만 제거 (고스트 블록 방지)
+        BlockPosKey brokenKey = BlockPosKey.from(brokenBlock.getLocation());
+        if (brokenKey != null) {
+            for (Set<BlockPosKey> set : maskedBlocks.values()) {
+                set.remove(brokenKey);
+            }
+            for (Map<BlockPosKey, DecoyEntry> decoys : activeDecoys.values()) {
+                DecoyEntry entry = decoys.get(brokenKey);
+                if (entry != null && !entry.manual()) {
+                    decoys.remove(brokenKey);
+                }
+            }
         }
 
-        for (Block target : targets) {
-            BlockPosKey key = BlockPosKey.from(target.getLocation());
+        for (BlockFace face : FACES) {
+            Block neighbor = brokenBlock.getRelative(face);
+            if (neighbor == null) continue;
+            BlockPosKey key = BlockPosKey.from(neighbor.getLocation());
             if (key == null) continue;
-            BlockData realData = target.getBlockData();
+            BlockData realData = neighbor.getBlockData();
 
             // 1) 모든 플레이어의 마스킹 목록에서 제거 후 실제 블록 복원
             for (Map.Entry<UUID, Set<BlockPosKey>> maskedEntry : maskedBlocks.entrySet()) {
@@ -205,25 +215,31 @@ public class PacketAntiXrayManager implements AutoCloseable {
     /** 폭발(TNT/네더 침대/크리퍼 등)로 노출된 모든 플레이어의 자동 허니팟 및 마스킹 블록을 즉시 복원합니다. */
     public void onBlocksExploded(List<Block> blocks) {
         if (blocks == null || blocks.isEmpty()) return;
-        Set<BlockPosKey> affected = new HashSet<>(blocks.size() * 4);
+        Set<BlockPosKey> explodedKeys = new HashSet<>(blocks.size());
+        Set<BlockPosKey> neighborKeys = new HashSet<>(blocks.size() * 4);
         for (Block block : blocks) {
             if (block == null) continue;
             BlockPosKey center = BlockPosKey.from(block.getLocation());
-            if (center != null) affected.add(center);
+            if (center != null) explodedKeys.add(center);
             for (BlockFace face : FACES) {
                 Block neighbor = block.getRelative(face);
                 if (neighbor != null) {
                     BlockPosKey nk = BlockPosKey.from(neighbor.getLocation());
-                    if (nk != null) affected.add(nk);
+                    if (nk != null) neighborKeys.add(nk);
                 }
             }
         }
-        if (affected.isEmpty()) return;
+        // 파괴될 중심 블록은 생존 인접 블록 집합에서 제외하여 폭발 후 고스트 블록 전송 방지
+        neighborKeys.removeAll(explodedKeys);
+        if (explodedKeys.isEmpty() && neighborKeys.isEmpty()) return;
 
         for (Map.Entry<UUID, Set<BlockPosKey>> maskedEntry : maskedBlocks.entrySet()) {
             Player owner = Bukkit.getServer() != null ? Bukkit.getPlayer(maskedEntry.getKey()) : null;
             Set<BlockPosKey> set = maskedEntry.getValue();
-            for (BlockPosKey key : affected) {
+            for (BlockPosKey key : explodedKeys) {
+                set.remove(key);
+            }
+            for (BlockPosKey key : neighborKeys) {
                 if (set.remove(key) && owner != null) {
                     sendSafeRealBlockChange(owner, key);
                 }
@@ -233,7 +249,13 @@ public class PacketAntiXrayManager implements AutoCloseable {
         for (Map.Entry<UUID, Map<BlockPosKey, DecoyEntry>> decoyOwnerEntry : activeDecoys.entrySet()) {
             Player owner = Bukkit.getServer() != null ? Bukkit.getPlayer(decoyOwnerEntry.getKey()) : null;
             Map<BlockPosKey, DecoyEntry> decoys = decoyOwnerEntry.getValue();
-            for (BlockPosKey key : affected) {
+            for (BlockPosKey key : explodedKeys) {
+                DecoyEntry entry = decoys.get(key);
+                if (entry != null && !entry.manual()) {
+                    decoys.remove(key);
+                }
+            }
+            for (BlockPosKey key : neighborKeys) {
                 DecoyEntry entry = decoys.get(key);
                 if (entry != null && !entry.manual()) {
                     decoys.remove(key);
@@ -297,9 +319,10 @@ public class PacketAntiXrayManager implements AutoCloseable {
 
         for (int dx = -radiusXZ; dx <= radiusXZ; dx++) {
             for (int dy = -radiusY; dy <= radiusY; dy++) {
+                int y = cy + dy;
+                if (y < world.getMinHeight() || y >= world.getMaxHeight()) continue;
                 for (int dz = -radiusXZ; dz <= radiusXZ; dz++) {
                     int x = cx + dx;
-                    int y = cy + dy;
                     int z = cz + dz;
 
                     if (Bukkit.getServer() != null && !world.isChunkLoaded(x >> 4, z >> 4)) continue;

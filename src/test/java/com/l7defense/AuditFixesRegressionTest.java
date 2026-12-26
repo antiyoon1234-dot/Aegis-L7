@@ -590,4 +590,135 @@ class AuditFixesRegressionTest {
             verify(signEvent).setCancelled(true);
         }
     }
+
+    @Test
+    void whitelistedIpCannotBeBlockedLocallyOrRemotely() throws Exception {
+        try (var env = new TestServer()) {
+            env.security.setWhitelistedIps(Set.of("127.0.0.1"));
+            env.security.blockIp("127.0.0.1", "unit test local block");
+            env.security.receiveRemoteBlock("127.0.0.1");
+            assertFalse(env.security.isBlocked("127.0.0.1"));
+            assertEquals(0, env.security.getBlockedCount());
+
+            env.security.blockIp("198.51.100.5", "unit test non-whitelisted block");
+            assertTrue(env.security.isBlocked("198.51.100.5"));
+            assertEquals(1, env.security.getBlockedCount());
+        }
+    }
+
+    @Test
+    void partialBlockResetsFallDistanceAndEdgeAirIsNotSavedAsSafePosition() throws Exception {
+        try (var env = new TestServer()) {
+            when(env.modules.isEnabled(DefenseModule.ANTI_NOFALL)).thenReturn(true);
+            when(env.modules.isEnabled(DefenseModule.ANTI_FLY)).thenReturn(true);
+            when(env.modules.getPenalty(any())).thenReturn(PenaltyAction.NOTIFY);
+
+            World world = mock(World.class);
+            when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
+            when(world.getMinHeight()).thenReturn(-64);
+            when(world.getMaxHeight()).thenReturn(320);
+
+            Block air = mock(Block.class);
+            when(air.getType()).thenReturn(Material.AIR);
+            when(air.isLiquid()).thenReturn(false);
+            Block stone = mock(Block.class);
+            when(stone.getType()).thenReturn(Material.STONE);
+            when(stone.isLiquid()).thenReturn(false);
+            Block slab = mock(Block.class);
+            when(slab.getType()).thenReturn(Material.OAK_SLAB);
+            when(slab.isLiquid()).thenReturn(false);
+
+            when(world.getBlockAt(anyInt(), anyInt(), anyInt())).thenAnswer(inv -> {
+                int x = inv.getArgument(0);
+                int y = inv.getArgument(1);
+                int z = inv.getArgument(2);
+                if (x == 0 && y == 70 && z == 0) return slab;
+                if (x == 1 && y == 66 && z == 0) return slab;
+                if (x == 0 && y == 63 && z == 0) return stone;
+                return air;
+            });
+
+            AtomicLong now = new AtomicLong(300_000L);
+            var tracker = new ViolationTracker(env.security, AntiCheatConfig.defaults(), now::get);
+            var moveListener = new MovementAntiCheatListener(env.security, tracker, now::get);
+
+            // 1. Two 3.5-block falls separated by landing on an OAK_SLAB at feet must NOT accumulate into NoFall
+            Player dropper = env.player(UUID.randomUUID());
+            when(dropper.getGameMode()).thenReturn(GameMode.SURVIVAL);
+            moveListener.onMove(new PlayerMoveEvent(dropper, new Location(world, 0, 74, 0), new Location(world, 0, 72, 0)));
+            now.addAndGet(50L);
+            moveListener.onMove(new PlayerMoveEvent(dropper, new Location(world, 0, 72, 0), new Location(world, 0, 70.5, 0)));
+            now.addAndGet(50L);
+            moveListener.onMove(new PlayerMoveEvent(dropper, new Location(world, 0, 70.5, 0), new Location(world, 1, 69.5, 0)));
+            now.addAndGet(50L);
+            moveListener.onMove(new PlayerMoveEvent(dropper, new Location(world, 1, 69.5, 0), new Location(world, 1, 66.5, 0)));
+            assertEquals(0, tracker.getViolationLevel(dropper.getUniqueId(), DefenseModule.ANTI_NOFALL));
+
+            // 2. Stepping onto air adjacent to a cliff (hasSolidSupport=true, directlyOnGround=false) must NOT overwrite lastSafePosition
+            Player cliffWalker = env.player(UUID.randomUUID());
+            when(cliffWalker.getGameMode()).thenReturn(GameMode.SURVIVAL);
+            moveListener.onMove(new PlayerMoveEvent(cliffWalker, new Location(world, 0, 64, 0), new Location(world, 0, 64, 0)));
+            now.addAndGet(50L);
+            moveListener.onMove(new PlayerMoveEvent(cliffWalker, new Location(world, 0, 64, 0), new Location(world, 1.2, 64, 0)));
+            double lastSetbackX = Double.NaN;
+            for (int i = 0; i < 30; i++) {
+                now.addAndGet(50L);
+                PlayerMoveEvent hover = new PlayerMoveEvent(cliffWalker,
+                        new Location(world, 2.5 + i * 0.05, 64, 0),
+                        new Location(world, 2.55 + i * 0.05, 64, 0));
+                moveListener.onMove(hover);
+                if (hover.getTo().getX() < 2.0) {
+                    lastSetbackX = hover.getTo().getX();
+                    break;
+                }
+            }
+            assertTrue(Double.isFinite(lastSetbackX), "Anti-Fly setback should have triggered");
+            assertTrue(lastSetbackX < 0.5, "Setback must restore solid ground (x=0), not cliff-edge air (x=1.2), got " + lastSetbackX);
+
+            moveListener.close();
+            tracker.close();
+        }
+    }
+
+    @Test
+    void violationLogManagerHandlesCorruptNonUtf8Bytes(@TempDir Path tempDir) throws Exception {
+        Path logsDir = tempDir.resolve("logs");
+        Files.createDirectories(logsDir);
+        Path logFile = logsDir.resolve("violations.jsonl");
+        byte[] corrupt = new byte[]{(byte) 0xFF, (byte) 0xFE, (byte) 0x80, '\n'};
+        byte[] valid = "{\"timestamp\":\"2026-01-01 00:00:00\",\"player\":\"Steve\",\"uuid\":\"u1\",\"ip\":\"192.0.2.1\",\"module\":\"anti_fly\",\"penalty\":\"NOTIFY\",\"reason\":\"ok\"}\n"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] combined = new byte[corrupt.length + valid.length];
+        System.arraycopy(corrupt, 0, combined, 0, corrupt.length);
+        System.arraycopy(valid, 0, combined, corrupt.length, valid.length);
+        Files.write(logFile, combined);
+
+        assertDoesNotThrow(() -> {
+            try (var logManager = new ViolationLogManager(Logger.getAnonymousLogger(), tempDir, true, 1024L * 1024L)) {
+                assertNotNull(logManager.getRecentLogs(null, 10));
+            }
+        });
+    }
+
+    @Test
+    void captchaStatesNullSafeAndNameEntropyIgnoresUnderscores() {
+        try (var states = new com.l7defense.manager.CaptchaStates()) {
+            UUID id = UUID.randomUUID();
+            assertDoesNotThrow(() -> {
+                states.flag(null, DefenseModule.GUI_CAPTCHA);
+                states.flag(id, null);
+                states.join(null);
+                states.start(null, DefenseModule.GUI_CAPTCHA);
+                states.start(id, null);
+                assertNull(states.get(null));
+                assertFalse(states.needs(null, DefenseModule.GUI_CAPTCHA));
+                assertFalse(states.needs(id, null));
+                assertFalse(states.pass(null, DefenseModule.GUI_CAPTCHA));
+                assertFalse(states.pass(id, null));
+                states.discardPending(null);
+                states.quit(null);
+            });
+        }
+        assertFalse(com.l7defense.util.NameEntropyChecker.isRandomBotName("1_2_3_Steve"));
+    }
 }

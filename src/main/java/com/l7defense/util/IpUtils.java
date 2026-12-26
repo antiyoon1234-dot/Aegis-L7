@@ -42,9 +42,10 @@ public final class IpUtils {
         if (rawIp == null || rawIp.isBlank()) {
             return rawIp;
         }
-        if (!isLiteral(rawIp)) return rawIp;
+        String trimmed = rawIp.trim();
+        if (!isLiteral(trimmed)) return rawIp;
         try {
-            return InetAddress.getByName(rawIp).getHostAddress();
+            return InetAddress.getByName(trimmed).getHostAddress();
         } catch (UnknownHostException e) {
             return rawIp;
         }
@@ -52,17 +53,69 @@ public final class IpUtils {
 
     public static boolean isLiteral(String value) {
         if (value == null || value.isBlank()) return false;
-        // 호스트 이름을 InetAddress에 넘기면 동기 DNS 조회가 발생합니다.
-        if (value.indexOf(':') >= 0 && IPV6_HEX_PATTERN.matcher(value).matches()) {
-            try { InetAddress.getByName(value); return true; }
-            catch (UnknownHostException ex) { return false; }
+        // 호스트 이름 또는 잘못된 IPv6 문자열을 InetAddress에 넘기면 동기 DNS 조회(블로킹 DoS)가 발생합니다.
+        if (value.indexOf(':') >= 0) {
+            return isIpv6Literal(value);
         }
+        return isIpv4Literal(value);
+    }
+
+    private static boolean isIpv4Literal(String value) {
         String[] parts = value.split("\\.", -1);
         if (parts.length != 4) return false;
         for (String part : parts) {
-            if (!part.matches("[0-9]{1,3}") || Integer.parseInt(part) > 255) return false;
+            if (part.isEmpty() || part.length() > 3) return false;
+            int num = 0;
+            for (int i = 0; i < part.length(); i++) {
+                char c = part.charAt(i);
+                if (c < '0' || c > '9') return false;
+                num = num * 10 + (c - '0');
+            }
+            if (num > 255) return false;
         }
         return true;
+    }
+
+    private static boolean isIpv6Literal(String value) {
+        if (!IPV6_HEX_PATTERN.matcher(value).matches()) return false;
+        int doubleColon = value.indexOf("::");
+        if (doubleColon >= 0 && value.indexOf("::", doubleColon + 2) >= 0) return false;
+        // 단독 콜론으로 시작/종료(예: ":1", "1:") 차단
+        if ((value.startsWith(":") && !value.startsWith("::"))
+                || (value.endsWith(":") && !value.endsWith("::"))) {
+            return false;
+        }
+
+        String[] halves = doubleColon >= 0
+                ? new String[]{ value.substring(0, doubleColon), value.substring(doubleColon + 2) }
+                : new String[]{ value };
+
+        int totalGroups = 0;
+        for (int h = 0; h < halves.length; h++) {
+            String half = halves[h];
+            if (half.isEmpty()) continue;
+            String[] parts = half.split(":", -1);
+            for (int i = 0; i < parts.length; i++) {
+                String part = parts[i];
+                if (part.isEmpty()) return false;
+                boolean isLastOverall = (h == halves.length - 1) && (i == parts.length - 1);
+                if (part.indexOf('.') >= 0) {
+                    if (!isLastOverall || !isIpv4Literal(part)) return false;
+                    totalGroups += 2;
+                } else {
+                    if (part.length() > 4) return false;
+                    for (int j = 0; j < part.length(); j++) {
+                        char c = part.charAt(j);
+                        boolean hex = (c >= '0' && c <= '9')
+                                || (c >= 'a' && c <= 'f')
+                                || (c >= 'A' && c <= 'F');
+                        if (!hex) return false;
+                    }
+                    totalGroups++;
+                }
+            }
+        }
+        return doubleColon >= 0 ? totalGroups < 8 : totalGroups == 8;
     }
 
     /**
@@ -72,7 +125,9 @@ public final class IpUtils {
      * @return 정규화된 IP 주소로 구성된 새 Set
      */
     public static Set<String> normalizeAll(Set<String> ips) {
+        if (ips == null || ips.isEmpty()) return Set.of();
         return ips.stream()
+                .filter(java.util.Objects::nonNull)
                 .map(IpUtils::normalize)
                 .collect(Collectors.toSet());
     }
