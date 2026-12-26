@@ -111,6 +111,9 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         long graceUntilMs;
         long fireworkGraceUntilMs;
         long iceGraceUntilMs;
+        long handRaisedSinceMs;
+        int noSlowBuffer;
+        long lastBadPacketMs;
         final Deque<Long> moveTimestamps = new ArrayDeque<>();
 
         // Velocity(Anti-KB) 추적
@@ -128,6 +131,8 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             speedBuffer = 0;
             jesusTicks = 0;
             elytraAscendTicks = 0;
+            handRaisedSinceMs = 0L;
+            noSlowBuffer = 0;
             trackedFallDistance = 0.0;
             maxObservedFallDistance = 0.0;
         }
@@ -310,6 +315,70 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
+    public void onRiptide(org.bukkit.event.player.PlayerRiptideEvent event) {
+        MovementState state = getOnlineState(event.getPlayer());
+        if (state == null) return;
+        synchronized (state) {
+            state.grantGrace(clock.getAsLong(), 2500L);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onBedLeave(org.bukkit.event.player.PlayerBedLeaveEvent event) {
+        MovementState state = getOnlineState(event.getPlayer());
+        if (state == null) return;
+        synchronized (state) {
+            state.grantGrace(clock.getAsLong(), 1200L);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPistonExtend(org.bukkit.event.block.BlockPistonExtendEvent event) {
+        grantPistonGrace(event.getBlock(), event.getBlocks());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPistonRetract(org.bukkit.event.block.BlockPistonRetractEvent event) {
+        grantPistonGrace(event.getBlock(), event.getBlocks());
+    }
+
+    private void grantPistonGrace(Block piston, java.util.List<Block> movedBlocks) {
+        if (piston == null || piston.getWorld() == null) return;
+        World world = piston.getWorld();
+        java.util.List<Player> players;
+        try {
+            players = world.getPlayers();
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (players == null || players.isEmpty()) return;
+        long now = clock.getAsLong();
+        Location pistonLoc = piston.getLocation();
+        for (Player p : players) {
+            if (p == null || !p.isOnline()) continue;
+            Location pLoc = p.getLocation();
+            if (pLoc == null || pLoc.getWorld() != world) continue;
+            boolean near = pistonLoc != null && pLoc.distanceSquared(pistonLoc) <= 16.0;
+            if (!near && movedBlocks != null) {
+                for (Block b : movedBlocks) {
+                    if (b != null && b.getLocation() != null && pLoc.distanceSquared(b.getLocation()) <= 16.0) {
+                        near = true;
+                        break;
+                    }
+                }
+            }
+            if (near) {
+                MovementState state = getOnlineState(p);
+                if (state != null) {
+                    synchronized (state) {
+                        state.grantGrace(now, 1500L);
+                    }
+                }
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         if (event.getPlayer() != null) {
             states.remove(event.getPlayer().getUniqueId());
@@ -329,6 +398,26 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         long now = clock.getAsLong();
         MovementState state = states.computeIfAbsent(player.getUniqueId(), k -> new MovementState());
         synchronized (state) {
+            // BadPackets: NaN/Infinity 좌표·시야각 또는 |pitch| > 90° 우회/크래셔 차단
+            boolean invalidTo = !Double.isFinite(to.getX()) || !Double.isFinite(to.getY()) || !Double.isFinite(to.getZ())
+                    || !Float.isFinite(to.getYaw()) || !Float.isFinite(to.getPitch())
+                    || Math.abs(to.getPitch()) > 90.05f;
+            if (invalidTo) {
+                boolean validFrom = Double.isFinite(from.getX()) && Double.isFinite(from.getY()) && Double.isFinite(from.getZ())
+                        && Float.isFinite(from.getYaw()) && Float.isFinite(from.getPitch());
+                if (validFrom) {
+                    event.setTo(from);
+                } else {
+                    event.setCancelled(true);
+                }
+                if (now - state.lastBadPacketMs >= 5000L) {
+                    state.lastBadPacketMs = now;
+                    securityManager.handleViolation(player, DefenseModule.EXPLOIT_CRASHER,
+                            "비정상 이동 패킷(BadPackets: NaN/Infinity 또는 Pitch > 90°)");
+                }
+                return;
+            }
+
             if (state.lastSafePosition == null) {
                 state.lastSafePosition = SafePosition.from(from);
             }
@@ -344,6 +433,8 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                 state.speedBuffer = 0;
                 state.jesusTicks = 0;
                 state.elytraAscendTicks = 0;
+                state.handRaisedSinceMs = 0L;
+                state.noSlowBuffer = 0;
                 state.moveTimestamps.clear();
                 state.clearPendingKb();
                 state.lastMoveTimeMs = now;
@@ -399,6 +490,10 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             EnvironmentInfo env = inspectEnvironment(to);
             if (env.onIce) {
                 state.iceGraceUntilMs = now + 1200L;
+            }
+            if (env.onSlimeOrBubble) {
+                state.grantGrace(now, 1500L);
+                inGrace = true;
             }
 
             if (env.hasSolidSupport) {
@@ -474,7 +569,49 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                 }
             }
 
-            // 7. Speed 체크
+            // 7. Speed & NoSlow 체크
+            boolean raisingHand = false;
+            try { raisingHand = player.isHandRaised(); } catch (Throwable ignored) {}
+            if (raisingHand) {
+                if (state.handRaisedSinceMs <= 0L) {
+                    state.handRaisedSinceMs = now;
+                }
+            } else {
+                state.handRaisedSinceMs = 0L;
+                state.noSlowBuffer = 0;
+            }
+
+            if (checkSpeed && !env.inLiquid && state.handRaisedSinceMs > 0L
+                    && (now - state.handRaisedSinceMs) >= 450L) {
+                double maxUseSpeed = calculateMaxHorizontalSpeed(
+                        0.32,
+                        player.getWalkSpeed(),
+                        getPotionAmplifier(player, PotionEffectType.SPEED),
+                        env.onIce || now < state.iceGraceUntilMs,
+                        env.onSoulBlock ? getBootsEnchantLevel(player, Enchantment.SOUL_SPEED) : 0,
+                        0,
+                        false,
+                        env.hasCeiling,
+                        elapsedMs
+                );
+                if (horizDist > maxUseSpeed) {
+                    state.noSlowBuffer++;
+                    if (state.noSlowBuffer >= 6) {
+                        if (config.isCancelActions()) {
+                            event.setTo(resolveSetback(state, event.getFrom()));
+                        }
+                        String reason = String.format(Locale.ROOT, "아이템 사용 중 고속 이동(NoSlow) 감지 (이동: %.2f > 허용: %.2f)",
+                                horizDist, maxUseSpeed);
+                        violationTracker.recordViolation(player, DefenseModule.ANTI_SPEED, 1, reason);
+                        state.noSlowBuffer = 0;
+                        state.lastDeltaY = dy;
+                        return;
+                    }
+                } else if (state.noSlowBuffer > 0) {
+                    state.noSlowBuffer--;
+                }
+            }
+
             if (checkSpeed && horizDist > 0.30) {
                 checkSpeedHack(event, player, state, env, horizDist, elapsedMs, now);
             }
@@ -825,6 +962,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         boolean onSoulBlock;
         boolean hasCeiling;
         boolean negatesFallDamage;
+        boolean onSlimeOrBubble;
     }
 
     private static boolean isLiquidAt(Location loc) {
@@ -902,6 +1040,10 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                 if (belowType == Material.SOUL_SAND || belowType == Material.SOUL_SOIL
                         || feetType == Material.SOUL_SAND) {
                     info.onSoulBlock = true;
+                }
+                if (belowType == Material.SLIME_BLOCK || feetType == Material.SLIME_BLOCK
+                        || belowType == Material.BUBBLE_COLUMN || feetType == Material.BUBBLE_COLUMN) {
+                    info.onSlimeOrBubble = true;
                 }
                 if (isFallSafeBlock(belowType) || isFallSafeBlock(feetType)) {
                     info.negatesFallDamage = true;

@@ -580,7 +580,7 @@ public class SecurityManager {
             if (closed || !player.isOnline()) return;
             org.bukkit.Bukkit.getLogger().warning("[L7-Notify] " + player.getName() + " - " + module.getId() + " 테스트");
             for (org.bukkit.entity.Player p : org.bukkit.Bukkit.getOnlinePlayers()) {
-                if (p.isOp()) {
+                if (p.isOp() || p.hasPermission("l7defense.admin") || p.hasPermission("l7defense.alerts")) {
                     p.sendMessage(net.kyori.adventure.text.Component.text(
                         "[L7 테스트] " + player.getName() + " 이(가) " + module.getDescription() + " 발동!",
                         net.kyori.adventure.text.format.NamedTextColor.LIGHT_PURPLE));

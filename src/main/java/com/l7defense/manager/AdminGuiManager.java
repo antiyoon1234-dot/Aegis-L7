@@ -92,6 +92,10 @@ public class AdminGuiManager implements Listener, AutoCloseable {
                 .append(securityManager.isUnderAttack()
                         ? Component.text("[ 가동 중 ]", NamedTextColor.RED, TextDecoration.BOLD)
                         : Component.text("[ 안전함 ]", NamedTextColor.GREEN))));
+        double tps = com.l7defense.anticheat.ServerHealthGuard.getCurrentTps();
+        statsLore.add(noItalic(Component.text("현재 서버 TPS: ", NamedTextColor.GRAY)
+                .append(Component.text(String.format(Locale.ROOT, "%.1f", tps),
+                        tps < 17.5 ? NamedTextColor.RED : NamedTextColor.GREEN))));
         statsLore.add(noItalic(Component.text("등록된 방어 모듈: ", NamedTextColor.GRAY)
                 .append(Component.text(DefenseModule.values().length + "개", NamedTextColor.YELLOW))));
         statsMeta.lore(statsLore);
@@ -141,8 +145,8 @@ public class AdminGuiManager implements Listener, AutoCloseable {
         ItemStack item = new ItemStack(getMaterialForModule(module));
         ItemMeta meta = item.getItemMeta();
 
-        boolean isEnabled = configManager.isEnabled(module);
-        PenaltyAction penalty = configManager.getPenalty(module);
+        boolean isEnabled = configManager != null && configManager.isEnabled(module);
+        PenaltyAction penalty = configManager != null ? configManager.getPenalty(module) : PenaltyAction.NOTIFY;
 
         Component prefix = isEnabled
                 ? Component.text("[ON] ", NamedTextColor.GREEN, TextDecoration.BOLD)
@@ -237,6 +241,7 @@ public class AdminGuiManager implements Listener, AutoCloseable {
         DefenseModule module = all[moduleIndex];
 
         ModuleConfigManager configManager = securityManager.getModuleManager();
+        if (configManager == null) return;
 
         if (event.isLeftClick()) {
             boolean newState = !configManager.isEnabled(module);

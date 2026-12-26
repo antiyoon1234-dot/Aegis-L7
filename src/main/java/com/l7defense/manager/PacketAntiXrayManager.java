@@ -159,33 +159,97 @@ public class PacketAntiXrayManager implements AutoCloseable {
 
     public void revealAdjacentBlocks(Player player, Block brokenBlock) {
         if (player == null || brokenBlock == null) return;
-        Set<BlockPosKey> playerMasked = maskedBlocks.get(player.getUniqueId());
-        Map<BlockPosKey, DecoyEntry> decoys = activeDecoys.get(player.getUniqueId());
-
+        UUID actorId = player.getUniqueId();
+        List<Block> targets = new ArrayList<>(7);
+        targets.add(brokenBlock);
         for (BlockFace face : FACES) {
             Block neighbor = brokenBlock.getRelative(face);
-            if (neighbor == null) continue;
-            BlockPosKey key = BlockPosKey.from(neighbor.getLocation());
-            if (key == null) continue;
+            if (neighbor != null) targets.add(neighbor);
+        }
 
-            if (playerMasked != null && playerMasked.remove(key)) {
-                sendSafeBlockChange(player, key, neighbor.getBlockData());
+        for (Block target : targets) {
+            BlockPosKey key = BlockPosKey.from(target.getLocation());
+            if (key == null) continue;
+            BlockData realData = target.getBlockData();
+
+            // 1) 모든 플레이어의 마스킹 목록에서 제거 후 실제 블록 복원
+            for (Map.Entry<UUID, Set<BlockPosKey>> maskedEntry : maskedBlocks.entrySet()) {
+                if (maskedEntry.getValue().remove(key)) {
+                    Player owner = resolvePlayer(maskedEntry.getKey(), player);
+                    if (owner != null) {
+                        sendSafeBlockChange(owner, key, realData);
+                    }
+                }
             }
 
-            if (decoys != null) {
+            // 2) 모든 플레이어의 자동 허니팟(!manual) 즉시 제거 및 복원; 수동 허니팟은 본인 인접 파괴 시 15초 단축 유지
+            for (Map.Entry<UUID, Map<BlockPosKey, DecoyEntry>> decoyOwnerEntry : activeDecoys.entrySet()) {
+                UUID ownerId = decoyOwnerEntry.getKey();
+                Map<BlockPosKey, DecoyEntry> decoys = decoyOwnerEntry.getValue();
                 DecoyEntry entry = decoys.get(key);
-                if (entry != null) {
-                    if (!entry.manual()) {
-                        // 자동 배치 허니팟이 정상 채굴로 노출되면 즉시 원래 암석으로 복구하여 정상 유저 오탐 원천 차단
-                        decoys.remove(key);
-                        sendSafeRealBlockChange(player, key);
-                    } else {
-                        long shortenedExpiry = Math.min(entry.expiresAt(), System.currentTimeMillis() + 15_000L);
-                        decoys.put(key, new DecoyEntry(entry.fakeOre(), entry.createdAt(), shortenedExpiry, true));
+                if (entry == null) continue;
+                if (!entry.manual()) {
+                    decoys.remove(key);
+                    Player owner = resolvePlayer(ownerId, player);
+                    if (owner != null) {
+                        sendSafeRealBlockChange(owner, key);
+                    }
+                } else if (actorId.equals(ownerId)) {
+                    long shortenedExpiry = Math.min(entry.expiresAt(), System.currentTimeMillis() + 15_000L);
+                    decoys.put(key, new DecoyEntry(entry.fakeOre(), entry.createdAt(), shortenedExpiry, true));
+                }
+            }
+        }
+    }
+
+    /** 폭발(TNT/네더 침대/크리퍼 등)로 노출된 모든 플레이어의 자동 허니팟 및 마스킹 블록을 즉시 복원합니다. */
+    public void onBlocksExploded(List<Block> blocks) {
+        if (blocks == null || blocks.isEmpty()) return;
+        Set<BlockPosKey> affected = new HashSet<>(blocks.size() * 4);
+        for (Block block : blocks) {
+            if (block == null) continue;
+            BlockPosKey center = BlockPosKey.from(block.getLocation());
+            if (center != null) affected.add(center);
+            for (BlockFace face : FACES) {
+                Block neighbor = block.getRelative(face);
+                if (neighbor != null) {
+                    BlockPosKey nk = BlockPosKey.from(neighbor.getLocation());
+                    if (nk != null) affected.add(nk);
+                }
+            }
+        }
+        if (affected.isEmpty()) return;
+
+        for (Map.Entry<UUID, Set<BlockPosKey>> maskedEntry : maskedBlocks.entrySet()) {
+            Player owner = Bukkit.getServer() != null ? Bukkit.getPlayer(maskedEntry.getKey()) : null;
+            Set<BlockPosKey> set = maskedEntry.getValue();
+            for (BlockPosKey key : affected) {
+                if (set.remove(key) && owner != null) {
+                    sendSafeRealBlockChange(owner, key);
+                }
+            }
+        }
+
+        for (Map.Entry<UUID, Map<BlockPosKey, DecoyEntry>> decoyOwnerEntry : activeDecoys.entrySet()) {
+            Player owner = Bukkit.getServer() != null ? Bukkit.getPlayer(decoyOwnerEntry.getKey()) : null;
+            Map<BlockPosKey, DecoyEntry> decoys = decoyOwnerEntry.getValue();
+            for (BlockPosKey key : affected) {
+                DecoyEntry entry = decoys.get(key);
+                if (entry != null && !entry.manual()) {
+                    decoys.remove(key);
+                    if (owner != null) {
+                        sendSafeRealBlockChange(owner, key);
                     }
                 }
             }
         }
+    }
+
+    private static Player resolvePlayer(UUID ownerId, Player fallbackActor) {
+        if (fallbackActor != null && ownerId.equals(fallbackActor.getUniqueId())) {
+            return fallbackActor;
+        }
+        return Bukkit.getServer() != null ? Bukkit.getPlayer(ownerId) : null;
     }
 
     private static void sendSafeBlockChange(Player player, BlockPosKey key, BlockData data) {
@@ -345,6 +409,7 @@ public class PacketAntiXrayManager implements AutoCloseable {
 
     public void deployAutomaticDecoys(Player player, Location center) {
         if (!enabled || !decoysEnabled || player == null || !player.isOnline() || center == null) return;
+        if (player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return;
         World world = center.getWorld();
         if (world == null) return;
 

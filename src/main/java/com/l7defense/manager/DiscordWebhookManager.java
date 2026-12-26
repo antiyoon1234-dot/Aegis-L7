@@ -38,7 +38,8 @@ public final class DiscordWebhookManager implements AutoCloseable {
     private final String serverName;
     private final ExecutorService httpExecutor;
     private final HttpClient httpClient;
-    private final AtomicLong lastSentMs = new AtomicLong(0L);
+    private final AtomicLong lastViolationSentMs = new AtomicLong(0L);
+    private final AtomicLong lastAttackSentMs = new AtomicLong(0L);
     private volatile boolean closed = false;
 
     public DiscordWebhookManager(Logger logger, boolean enabled, String webhookUrl,
@@ -112,7 +113,7 @@ public final class DiscordWebhookManager implements AutoCloseable {
 
     public void notifyViolation(String playerName, String ip, DefenseModule module, PenaltyAction penalty, String reason) {
         if (!isEnabled() || !notifyViolations) return;
-        if (!tryAcquireRateLimit()) return;
+        if (!tryAcquireRateLimit(lastViolationSentMs)) return;
 
         PenaltyAction effectivePenalty = penalty != null ? penalty : PenaltyAction.NOTIFY;
         int color = switch (effectivePenalty) {
@@ -127,7 +128,7 @@ public final class DiscordWebhookManager implements AutoCloseable {
 
     public void notifyAttack(String title, String description) {
         if (!isEnabled() || !notifyAttack) return;
-        if (!tryAcquireRateLimit()) return;
+        if (!tryAcquireRateLimit(lastAttackSentMs)) return;
 
         JsonObject embed = new JsonObject();
         embed.addProperty("title", "🚨 " + clamp(title, 200));
@@ -150,7 +151,7 @@ public final class DiscordWebhookManager implements AutoCloseable {
 
     public boolean sendTestMessage() {
         if (!isEnabled()) return false;
-        if (!tryAcquireRateLimit()) return false;
+        if (!tryAcquireRateLimit(lastViolationSentMs)) return false;
         String payload = buildViolationPayload(
                 serverName, "AdminTest", "127.0.0.1",
                 DefenseModule.ANTI_FLY, PenaltyAction.NOTIFY,
@@ -208,11 +209,19 @@ public final class DiscordWebhookManager implements AutoCloseable {
         return f;
     }
 
-    private boolean tryAcquireRateLimit() {
+    private boolean tryAcquireRateLimit(AtomicLong bucket) {
         long now = System.currentTimeMillis();
-        long prev = lastSentMs.get();
+        long prev = bucket.get();
         if (now - prev < minIntervalMs) return false;
-        return lastSentMs.compareAndSet(prev, now);
+        return bucket.compareAndSet(prev, now);
+    }
+
+    boolean tryAcquireViolationRateLimit() {
+        return tryAcquireRateLimit(lastViolationSentMs);
+    }
+
+    boolean tryAcquireAttackRateLimit() {
+        return tryAcquireRateLimit(lastAttackSentMs);
     }
 
     private void sendAsync(String jsonBody) {

@@ -49,7 +49,10 @@ public final class FirewallManager implements AutoCloseable {
 
     public synchronized void updateConfiguration(boolean enabled, String block, String unblock) {
         commands = new Commands(enabled, block == null ? "" : block, unblock == null ? "" : unblock);
-        if (!enabled) rules.values().forEach(rule -> rule.expires = 0);
+        if (!enabled) {
+            rules.values().forEach(rule -> rule.expires = 0);
+            synchronized (wakeup) { wakeup.notifyAll(); }
+        }
     }
 
     /** IP를 방화벽 명령어를 통해 차단합니다. (비동기 실행) */

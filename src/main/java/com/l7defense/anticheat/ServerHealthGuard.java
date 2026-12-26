@@ -77,6 +77,11 @@ public final class ServerHealthGuard implements AutoCloseable {
         }
     }
 
+    /** 현재 Paper 서버의 최근 1분 TPS를 안전하게 반환합니다 (조회 불가 시 20.0). */
+    public static double getCurrentTps() {
+        return readServerTps();
+    }
+
     private static double readServerTps() {
         try {
             if (Bukkit.getServer() == null) return 20.0;

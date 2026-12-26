@@ -18,7 +18,6 @@ import java.util.logging.Logger;
 public class PaperAntiXrayConfigurator {
 
     public static final List<String> DEFAULT_HIDDEN_BLOCKS = Arrays.asList(
-            "air",
             "copper_ore",
             "deepslate_copper_ore",
             "raw_copper_block",
@@ -119,9 +118,9 @@ public class PaperAntiXrayConfigurator {
 
             config.set(prefix + ".enabled", true);
             config.set(prefix + ".engine-mode", 2);
-            config.set(prefix + ".chunk-edge-mode", 2);
             config.set(prefix + ".max-block-height", 64);
             config.set(prefix + ".update-radius", 2);
+            config.set(prefix + ".lava-obscures", false);
             config.set(prefix + ".use-permission", false);
 
             if (!config.contains(prefix + ".hidden-blocks")) {

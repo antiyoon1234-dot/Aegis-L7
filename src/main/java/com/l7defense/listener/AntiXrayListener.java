@@ -173,18 +173,46 @@ public class AntiXrayListener implements Listener, AutoCloseable {
     }
 
     private static boolean isNaturallyExposedInCave(Block block) {
-        int exposedFaces = 0;
-        for (org.bukkit.block.BlockFace face : new org.bukkit.block.BlockFace[]{
+        org.bukkit.block.BlockFace[] faces = {
                 org.bukkit.block.BlockFace.UP, org.bukkit.block.BlockFace.DOWN,
                 org.bukkit.block.BlockFace.NORTH, org.bukkit.block.BlockFace.SOUTH,
-                org.bukkit.block.BlockFace.EAST, org.bukkit.block.BlockFace.WEST}) {
+                org.bukkit.block.BlockFace.EAST, org.bukkit.block.BlockFace.WEST
+        };
+        int exposedFaces = 0;
+        for (org.bukkit.block.BlockFace face : faces) {
             Block rel = block.getRelative(face);
-            if (rel != null && (rel.getType().isAir() || rel.isLiquid())) {
-                exposedFaces++;
-                if (exposedFaces >= 2) return true;
+            if (rel == null || !(rel.getType().isAir() || rel.isLiquid())) continue;
+            exposedFaces++;
+            if (exposedFaces >= 2) return true;
+
+            // 평면 동굴/협곡 벽면 광석(1면 노출)과 1x2 직굴 터널 광석 구분:
+            // 인접 공기/액체 블록의 주변(광석 반대 방향 제외)에 공기/액체가 3면 이상이면 열린 동굴로 판정
+            org.bukkit.block.BlockFace opposite = face.getOppositeFace();
+            int adjOpen = 0;
+            for (org.bukkit.block.BlockFace f2 : faces) {
+                if (f2 == opposite) continue;
+                Block adj = rel.getRelative(f2);
+                if (adj != null && (adj.getType().isAir() || adj.isLiquid())) {
+                    adjOpen++;
+                    if (adjOpen >= 3) return true;
+                }
             }
         }
         return false;
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onEntityExplode(org.bukkit.event.entity.EntityExplodeEvent event) {
+        if (packetAntiXrayManager != null && event.blockList() != null && !event.blockList().isEmpty()) {
+            packetAntiXrayManager.onBlocksExploded(event.blockList());
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onBlockExplode(org.bukkit.event.block.BlockExplodeEvent event) {
+        if (packetAntiXrayManager != null && event.blockList() != null && !event.blockList().isEmpty()) {
+            packetAntiXrayManager.onBlocksExploded(event.blockList());
+        }
     }
 
     public boolean processMiningAction(Player player, Material material, String worldName, int x, int y, int z) {

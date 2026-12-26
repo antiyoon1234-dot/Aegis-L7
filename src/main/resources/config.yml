@@ -174,7 +174,7 @@ dynamic-modules:
     enabled: true
     penalty: NOTIFY
   geyser_block:
-    enabled: true
+    enabled: false
     penalty: NOTIFY
   slp_crasher:
     enabled: true
@@ -310,7 +310,7 @@ anti-cheat:
     # 블록 파괴 최대 사거리 (블록)
     max-block-reach: 6.2
     # 초당 단단한 블록 최대 파괴 수 (초과 시 Nuker)
-    max-hard-breaks-per-sec: 22
+    max-hard-breaks-per-sec: 26
     # 발밑 바로 아래 설치 시 요구되는 최소 하향 시선 각도(Pitch) — 10도 미만(수평/위쪽)만 Scaffold
     scaffold-max-pitch: 10.0
     # 질주(비은신) 중 초당 발밑 브릿징 설치 임계치

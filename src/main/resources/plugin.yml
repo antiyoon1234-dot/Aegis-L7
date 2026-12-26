@@ -25,3 +25,6 @@ permissions:
   l7defense.bypass.anticheat:
     description: 종합 안티치트 검사 예외 권한
     default: op
+  l7defense.alerts:
+    description: 실시간 보안/안티치트 경고 알림 수신 권한
+    default: op

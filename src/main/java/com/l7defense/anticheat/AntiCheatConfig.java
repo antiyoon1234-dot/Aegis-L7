@@ -152,8 +152,9 @@ public final class AntiCheatConfig {
                 22, 8, 0.95, 12, 30,
                 1.05, 3.2, 0.08,
                 3.85, 0.003, 110.0, 150L, 3,
-                0.35, 6.2, 22, 10.0f, 14,
+                0.35, 6.2, 26, 10.0f, 14,
                 800L, 450L, 6,
+                17.5, true,
                 thresholds
         );
     }
@@ -185,7 +186,7 @@ public final class AntiCheatConfig {
                 config.getInt("anti-cheat.combat.multi-aura-max-targets", 3),
                 config.getDouble("anti-cheat.block.fast-break-tolerance", 0.35),
                 config.getDouble("anti-cheat.block.max-block-reach", 6.2),
-                config.getInt("anti-cheat.block.max-hard-breaks-per-sec", 22),
+                config.getInt("anti-cheat.block.max-hard-breaks-per-sec", 26),
                 (float) config.getDouble("anti-cheat.block.scaffold-max-pitch", 10.0),
                 config.getInt("anti-cheat.block.scaffold-max-bridge-per-sec", 14),
                 config.getLong("anti-cheat.item-use.min-food-consume-ms", 800L),

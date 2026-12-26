@@ -210,6 +210,11 @@ public class L7DefCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7현재 차단된 캐시 IP 수: §f" + securityManager.getBlockedCount());
         sender.sendMessage("§7누적 차단 횟수: §f" + securityManager.getLifetimeBlockedCount());
         sender.sendMessage("§7공격 방어 모드: " + (securityManager.isUnderAttack() ? "§c[가동 중]" : "§a[안전함]"));
+        double tps = com.l7defense.anticheat.ServerHealthGuard.getCurrentTps();
+        ViolationTracker tracker = (plugin instanceof L7DefensePlugin l7) ? l7.getViolationTracker() : null;
+        boolean lagging = tracker != null && tracker.isServerLagging();
+        sender.sendMessage(String.format(Locale.ROOT, "§7서버 TPS / 랙 가드: %s%.1f TPS §7(%s§7)",
+                tps < 17.5 ? "§c" : "§a", tps, lagging ? "§e유예 가동 중" : "§a정상 감시"));
     }
 
     private void handleUnban(CommandSender sender, String[] args) {

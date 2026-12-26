@@ -78,7 +78,9 @@ class PacketAntiXrayTest {
         YamlConfiguration config = YamlConfiguration.loadConfiguration(configFile);
         assertTrue(config.getBoolean("anticheat.anti-xray.enabled"));
         assertEquals(2, config.getInt("anticheat.anti-xray.engine-mode"));
-        assertEquals(2, config.getInt("anticheat.anti-xray.chunk-edge-mode"));
+        assertFalse(config.contains("anticheat.anti-xray.chunk-edge-mode"), "Deprecated chunk-edge-mode must not be written");
+        assertFalse(config.getBoolean("anticheat.anti-xray.lava-obscures", true));
+        assertFalse(config.getStringList("anticheat.anti-xray.hidden-blocks").contains("air"), "air must not be in default hidden-blocks");
         assertTrue(config.getStringList("anticheat.anti-xray.hidden-blocks").contains("diamond_ore"));
         assertTrue(config.getStringList("anticheat.anti-xray.hidden-blocks").contains("ancient_debris"));
 
@@ -294,6 +296,67 @@ class PacketAntiXrayTest {
             // 네더에 있는 플레이어에게 오버월드 좌표 sendBlockChange가 절대 전송되지 않아야 함
             verify(p, never()).sendBlockChange(any(Location.class), any(BlockData.class));
             assertEquals(0, manager.getActiveDecoyCount(p.getUniqueId()));
+            manager.close();
+        }
+    }
+
+    @Test
+    @DisplayName("PacketAntiXrayManager: 폭발 및 타 플레이어 인접 채굴 시 자동 허니팟 즉시 해제 검증")
+    void testExplosionAndOtherPlayerBreakDisarmAutoDecoys() throws Exception {
+        try (var env = new com.l7defense.TestServer()) {
+            World w = Mockito.mock(World.class);
+            when(w.getName()).thenReturn("world");
+            when(w.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
+
+            Player owner = env.player(UUID.randomUUID());
+            Player other = env.player(UUID.randomUUID());
+            when(owner.getWorld()).thenReturn(w);
+            when(other.getWorld()).thenReturn(w);
+
+            Block defaultAir = Mockito.mock(Block.class);
+            when(defaultAir.getLocation()).thenReturn(new Location(w, 0, 0, 0));
+            when(defaultAir.getBlockData()).thenReturn(Mockito.mock(BlockData.class));
+
+            Block decoyBlock1 = Mockito.mock(Block.class);
+            Location decoyLoc1 = new Location(w, 10, -20, 10);
+            when(decoyBlock1.getLocation()).thenReturn(decoyLoc1);
+            when(decoyBlock1.getBlockData()).thenReturn(Mockito.mock(BlockData.class));
+            when(decoyBlock1.getRelative(any(BlockFace.class))).thenReturn(defaultAir);
+            when(w.getBlockAt(10, -20, 10)).thenReturn(decoyBlock1);
+
+            Block adjBroken = Mockito.mock(Block.class);
+            when(adjBroken.getLocation()).thenReturn(new Location(w, 9, -20, 10));
+            when(adjBroken.getBlockData()).thenReturn(Mockito.mock(BlockData.class));
+            when(adjBroken.getRelative(any(BlockFace.class))).thenReturn(defaultAir);
+            when(adjBroken.getRelative(BlockFace.EAST)).thenReturn(decoyBlock1);
+
+            Block decoyBlock2 = Mockito.mock(Block.class);
+            Location decoyLoc2 = new Location(w, 20, -20, 20);
+            when(decoyBlock2.getLocation()).thenReturn(decoyLoc2);
+            when(decoyBlock2.getBlockData()).thenReturn(Mockito.mock(BlockData.class));
+            when(w.getBlockAt(20, -20, 20)).thenReturn(decoyBlock2);
+
+            Block exploded = Mockito.mock(Block.class);
+            when(exploded.getLocation()).thenReturn(new Location(w, 19, -20, 20));
+            when(exploded.getRelative(any(BlockFace.class))).thenReturn(defaultAir);
+            when(exploded.getRelative(BlockFace.EAST)).thenReturn(decoyBlock2);
+
+            PacketAntiXrayManager manager = new PacketAntiXrayManager(env.plugin, env.security, true, false, false, true);
+            // Inject automatic decoys (manual = false)
+            manager.injectDecoy(owner, decoyLoc1, Material.DEEPSLATE_DIAMOND_ORE, 60, false);
+            manager.injectDecoy(owner, decoyLoc2, Material.DEEPSLATE_DIAMOND_ORE, 60, false);
+            assertTrue(manager.isDecoy(owner, decoyLoc1));
+            assertTrue(manager.isDecoy(owner, decoyLoc2));
+
+            // Other player breaks adjacent block -> owner's auto-decoy 1 must be disarmed
+            manager.revealAdjacentBlocks(other, adjBroken);
+            assertFalse(manager.isDecoy(owner, decoyLoc1), "Other player breaking adjacent block must disarm auto-decoy");
+            assertTrue(manager.isDecoy(owner, decoyLoc2));
+
+            // Explosion adjacent to auto-decoy 2 -> must be disarmed
+            manager.onBlocksExploded(java.util.List.of(exploded));
+            assertFalse(manager.isDecoy(owner, decoyLoc2), "Explosion near auto-decoy must disarm it");
+
             manager.close();
         }
     }

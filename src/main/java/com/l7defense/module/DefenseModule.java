@@ -13,7 +13,7 @@ public enum DefenseModule {
     BRAND("brand", "클라이언트 Brand 페이로드 타이밍", false),
     EXPLOIT_CRASHER("exploit", "NBT 폭탄 및 Tab-Complete 크래셔 방어", true),
     CHAT_AI("chat_ai", "유사도(머신러닝) 기반 챗봇 스팸 필터", true),
-    GEYSER_BLOCK("geyser_block", "Geyser/Floodgate(베드락) 스푸핑 차단", true),
+    GEYSER_BLOCK("geyser_block", "Geyser/Floodgate(베드락) 스푸핑 차단", false),
     SLP_CRASHER("slp_crasher", "핑 스크래퍼 역공격 (Scanner Crash)", true),
     HONEYPOT("honeypot", "투명 NPC 허니팟 (킬아우라 감지)", true),
     MACRO_CHECK("macro_check", "마우스 매크로 주파수 분석 (Auto-Clicker)", true),

@@ -175,25 +175,26 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
             state.activeDig = null;
 
             // 600ms 이상 소요되는 확실히 단단한 블록만 시간 검증 (고효율 도구/성급함/즉파 블록 오탐 방지)
-            if (expectedMinMs >= 600L) {
-                if (session != null
-                        && session.worldName().equals(block.getWorld().getName())
-                        && session.x() == block.getX()
-                        && session.y() == block.getY()
-                        && session.z() == block.getZ()) {
-                    long actualMs = now - session.startTimeMs();
-                    if (actualMs < expectedMinMs) {
-                        if (config.isCancelActions()) {
-                            event.setCancelled(true);
-                        }
-                        String reason = String.format(Locale.ROOT, "빠른 채굴(FastBreak) 감지 (%s: %dms < 최소 %dms)",
-                                type.name(), actualMs, expectedMinMs);
-                        violationTracker.recordViolation(player, DefenseModule.ANTI_FASTBREAK, 1, reason);
-                        return;
+            if (expectedMinMs >= 600L
+                    && session != null
+                    && session.worldName().equals(block.getWorld().getName())
+                    && session.x() == block.getX()
+                    && session.y() == block.getY()
+                    && session.z() == block.getZ()) {
+                long actualMs = now - session.startTimeMs();
+                if (actualMs < expectedMinMs) {
+                    if (config.isCancelActions()) {
+                        event.setCancelled(true);
                     }
+                    String reason = String.format(Locale.ROOT, "빠른 채굴(FastBreak) 감지 (%s: %dms < 최소 %dms)",
+                            type.name(), actualMs, expectedMinMs);
+                    violationTracker.recordViolation(player, DefenseModule.ANTI_FASTBREAK, 1, reason);
+                    return;
                 }
+            }
 
-                // 1-C. 단단한 블록 초당 파괴량(Nuker) 검사
+            // 1-C. 단단한 블록 초당 파괴량(Nuker) 검사 (고효율 곡괭이 Nuker 우회 차단을 위해 expectedMinMs 조건 밖에서 검사)
+            if (type.getHardness() >= 1.0f) {
                 Deque<Long> breaks = state.hardBreaks;
                 while (!breaks.isEmpty() && now - breaks.peekFirst() > 1000L) {
                     breaks.pollFirst();
@@ -224,15 +225,18 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
 
         Block placed = event.getBlockPlaced();
         if (placed == null || placed.getWorld() == null) return;
-        // 바닐라 비계(SCAFFOLDING)는 특수 설치 메커니즘이 있으므로 오탐 예외 처리
-        if (placed.getType() == Material.SCAFFOLDING) return;
+        // 바닐라 비계(SCAFFOLDING), 수련잎(LILY_PAD), 개구리알(FROGSPAWN)은 특수 설치 메커니즘이므로 오탐 예외 처리
+        Material placedType = placed.getType();
+        if (placedType == Material.SCAFFOLDING || placedType == Material.LILY_PAD || placedType == Material.FROGSPAWN) {
+            return;
+        }
 
         Location pLoc = player.getLocation();
         if (pLoc == null || pLoc.getWorld() != placed.getWorld()) return;
 
         // 2-A. 공중(AirPlace) 설치 검사
         Block against = event.getBlockAgainst();
-        if (against != null && against.getType().isAir() && !hasAdjacentSupport(placed)) {
+        if (against != null && against.getType().isAir() && !against.isLiquid() && !hasAdjacentSupport(placed)) {
             if (config.isCancelActions()) {
                 event.setCancelled(true);
             }
@@ -246,7 +250,8 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
                 && placed.getZ() == pLoc.getBlockZ();
 
         // 2-B. 정확히 본인 발 바로 아래(x, y-1, z)에 설치하면서 정면/위를 보는 경우(Silent Scaffold)
-        if (isDirectlyUnderFeet) {
+        if (isDirectlyUnderFeet && !player.isSwimming() && !player.isGliding()
+                && (against == null || against.getY() <= pLoc.getBlockY() - 1)) {
             float pitch = pLoc.getPitch();
             if (pitch < config.getScaffoldMaxPitch()) {
                 if (config.isCancelActions()) {

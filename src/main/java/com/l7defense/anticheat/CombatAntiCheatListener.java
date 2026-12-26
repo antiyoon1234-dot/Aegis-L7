@@ -74,6 +74,7 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
 
     private static boolean isLargeOrIrregularEntity(Entity entity) {
         return entity instanceof org.bukkit.entity.EnderDragon
+                || entity instanceof org.bukkit.entity.ComplexEntityPart
                 || entity instanceof org.bukkit.entity.Giant
                 || entity instanceof org.bukkit.entity.Ghast
                 || entity instanceof org.bukkit.entity.Slime // MagmaCube extends Slime
@@ -86,6 +87,11 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
         if (event.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK) return;
         if (!(event.getDamager() instanceof Player attacker)) return;
         if (isExempt(attacker)) return;
+
+        if (attacker.isSleeping()) {
+            event.setCancelled(true);
+            return;
+        }
 
         Entity target = event.getEntity();
         if (target == null || target.equals(attacker)) return;
@@ -102,11 +108,13 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
         Vector eyeVec = eye.toVector();
         Vector closestPoint = closestPointOnBox(eyeVec, box, 0.25);
         double distance = eyeVec.distance(closestPoint);
+        boolean largeEntity = isLargeOrIrregularEntity(target);
 
         // 1. Reach 검사
         if (checkReach) {
             int ping = Math.min(300, Math.max(0, attacker.getPing()));
-            double allowedReach = config.getMaxReach() + (ping * config.getReachPingCompensationPerMs());
+            double allowedReach = config.getMaxReach() + (ping * config.getReachPingCompensationPerMs())
+                    + (largeEntity ? 0.75 : 0.0);
             if (distance > allowedReach) {
                 if (config.isCancelActions()) {
                     event.setCancelled(true);
@@ -133,7 +141,6 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
 
         // 3. KillAura 검사 (시야각 / 벽 타격 / MultiAura)
         if (checkAura) {
-            boolean largeEntity = isLargeOrIrregularEntity(target);
             if (!largeEntity && distance > 2.2) {
                 double angleDeg = angleBetweenDegrees(eye.getDirection(), closestPoint.clone().subtract(eyeVec));
                 if (angleDeg > config.getMaxAttackAngleDegrees()) {
@@ -169,7 +176,13 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
     }
 
     static boolean isSuspiciousPacketCritical(Player attacker) {
-        if (attacker == null || attacker.isInsideVehicle() || attacker.isGliding() || attacker.isSwimming()) {
+        if (attacker == null || attacker.isInsideVehicle() || attacker.isGliding() || attacker.isSwimming()
+                || attacker.isClimbing()) {
+            return false;
+        }
+        if (attacker.hasPotionEffect(org.bukkit.potion.PotionEffectType.JUMP)
+                || attacker.hasPotionEffect(org.bukkit.potion.PotionEffectType.SLOW_FALLING)
+                || attacker.hasPotionEffect(org.bukkit.potion.PotionEffectType.LEVITATION)) {
             return false;
         }
         float fallDist = attacker.getFallDistance();
@@ -188,13 +201,30 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
         Block aboveHead = world.getBlockAt(bx, by + 2, bz);
         if (below == null || atFeet == null) return false;
 
-        // 저천장 머리 부딪힘 점프 / 카펫·거미줄·슬라임·반블록·계단 위에서는 오탐 방지
+        // 저천장 머리 부딪힘 점프 / 특수 블록(사다리·덩굴·눈·반블록·계단·울타리·상자 등) 위에서는 오탐 방지
         if (aboveHead != null && aboveHead.getType().isSolid()) return false;
         Material feetMat = atFeet.getType();
         Material belowMat = below.getType();
-        if (feetMat == Material.COBWEB || feetMat.name().endsWith("_CARPET")
-                || belowMat == Material.SLIME_BLOCK || belowMat == Material.SOUL_SAND
-                || belowMat.name().endsWith("_SLAB") || belowMat.name().endsWith("_STAIRS")) {
+        String feetName = feetMat.name();
+        String belowName = belowMat.name();
+        if (feetMat == Material.COBWEB || feetMat == Material.LADDER || feetMat == Material.VINE
+                || feetMat == Material.SCAFFOLDING || feetMat == Material.TWISTING_VINES
+                || feetMat == Material.TWISTING_VINES_PLANT || feetMat == Material.WEEPING_VINES
+                || feetMat == Material.WEEPING_VINES_PLANT || feetMat == Material.CAVE_VINES
+                || feetMat == Material.CAVE_VINES_PLANT || feetMat == Material.SNOW
+                || feetMat == Material.POWDER_SNOW || feetMat == Material.SWEET_BERRY_BUSH
+                || feetMat == Material.LILY_PAD || feetName.endsWith("_CARPET")
+                || feetName.endsWith("_SLAB") || feetName.endsWith("_STAIRS") || feetName.endsWith("_TRAPDOOR")) {
+            return false;
+        }
+        if (belowMat == Material.SLIME_BLOCK || belowMat == Material.SOUL_SAND
+                || belowMat == Material.HONEY_BLOCK || belowMat == Material.HAY_BLOCK
+                || belowMat == Material.POWDER_SNOW || belowMat == Material.BUBBLE_COLUMN
+                || belowMat == Material.CHEST || belowMat == Material.TRAPPED_CHEST
+                || belowMat == Material.ENDER_CHEST
+                || belowName.endsWith("_SLAB") || belowName.endsWith("_STAIRS")
+                || belowName.endsWith("_BED") || belowName.endsWith("_FENCE")
+                || belowName.endsWith("_WALL") || belowName.endsWith("_FENCE_GATE")) {
             return false;
         }
 

@@ -63,4 +63,15 @@ class LoggingAndDiscordTest {
         assertTrue(json.contains("WallHit 감지"));
         assertTrue(json.contains("TestSrv"));
     }
+
+    @Test
+    void usesSeparateRateLimitBucketsForViolationAndAttack() {
+        Logger logger = Logger.getAnonymousLogger();
+        try (var manager = new DiscordWebhookManager(logger, false, "", 60, true, true, "TestSrv")) {
+            assertTrue(manager.tryAcquireViolationRateLimit());
+            assertFalse(manager.tryAcquireViolationRateLimit(), "Second violation within interval must be throttled");
+            assertTrue(manager.tryAcquireAttackRateLimit(), "Attack alert bucket must not be suppressed by violation alerts");
+            assertFalse(manager.tryAcquireAttackRateLimit(), "Second attack alert within interval must be throttled");
+        }
+    }
 }
