@@ -48,6 +48,7 @@ public class SecurityManager {
 
     // ── Caffeine Cache 인스턴스 ─────────────────────────────
     private final Cache<String, AtomicInteger> connectionAttempts;
+    private final Cache<VerificationKey, AtomicInteger> accountConnectionAttempts;
     private final Cache<String, Boolean> blockedIps;
     private final Cache<String, AtomicInteger> pingAttempts;
     private final Cache<Long, String> recentBlockEvents;
@@ -140,6 +141,7 @@ public class SecurityManager {
         this.rejoinMaxDelay = rejoinMaxDelay;
 
         this.connectionAttempts = Caffeine.newBuilder().expireAfterWrite(connectionWindowSec, TimeUnit.SECONDS).maximumSize(10_000).build();
+        this.accountConnectionAttempts = Caffeine.newBuilder().expireAfterWrite(connectionWindowSec, TimeUnit.SECONDS).maximumSize(20_000).build();
         this.blockedIps = Caffeine.newBuilder().expireAfterWrite(blockDurationMin, TimeUnit.MINUTES).maximumSize(maxCacheSize).build();
         this.pingAttempts = Caffeine.newBuilder().expireAfterWrite(pingWindowSec, TimeUnit.SECONDS).maximumSize(10_000).build();
         this.recentBlockEvents = Caffeine.newBuilder().expireAfterWrite(attackWindowSec, TimeUnit.SECONDS).maximumSize(100_000).build();
@@ -212,15 +214,10 @@ public class SecurityManager {
             player.kick(net.kyori.adventure.text.Component.text("비정상적인 접근/행동으로 강제 퇴장되었습니다.\n\n사유: " + reason, net.kyori.adventure.text.format.NamedTextColor.RED));
         } else {
             org.bukkit.Bukkit.getLogger().warning("[L7-Notify] " + player.getName() + "(" + ip + ") - " + reason);
-            var playerMsg = net.kyori.adventure.text.Component.text("[L7 주의] ", net.kyori.adventure.text.format.NamedTextColor.YELLOW)
-                    .append(net.kyori.adventure.text.Component.text("비정상적인 활동이 감지되었습니다: ", net.kyori.adventure.text.format.NamedTextColor.YELLOW))
-                    .append(net.kyori.adventure.text.Component.text(reason, net.kyori.adventure.text.format.NamedTextColor.WHITE));
-            player.sendMessage(playerMsg);
             var adminMsg = net.kyori.adventure.text.Component.text("[L7 경고] ", net.kyori.adventure.text.format.NamedTextColor.GOLD)
                     .append(net.kyori.adventure.text.Component.text(player.getName() + ": ", net.kyori.adventure.text.format.NamedTextColor.YELLOW))
                     .append(net.kyori.adventure.text.Component.text(reason, net.kyori.adventure.text.format.NamedTextColor.WHITE));
             for (org.bukkit.entity.Player p : org.bukkit.Bukkit.getOnlinePlayers()) {
-                if (p.getUniqueId().equals(player.getUniqueId())) continue; // 대상자가 관리자인 경우 중복 알림 방지
                 if (p.isOp() || p.hasPermission("l7defense.admin") || p.hasPermission("l7defense.alerts")) {
                     if (alertManager == null || alertManager.isAlertEnabled(p.getUniqueId())) {
                         p.sendMessage(adminMsg);
@@ -291,7 +288,14 @@ public class SecurityManager {
 
     public boolean recordAndCheckConnection(String rawIp, UUID id) {
         String ip = IpUtils.normalize(rawIp);
-        if (isBlocked(ip)) return recordAndCheckConnection(ip);
+        if (isBlockedNormalized(ip)) {
+            recordAttempt();
+            recordDeniedEvent();
+            return true;
+        }
+        if (id == null) {
+            return recordAndCheckConnection(ip);
+        }
         VerificationKey key = new VerificationKey(ip, id);
         Long issued = captchaRetries.getIfPresent(key);
         if (issued != null && System.nanoTime() - issued >= TimeUnit.SECONDS.toNanos(rejoinMinDelay)
@@ -299,7 +303,27 @@ public class SecurityManager {
             recordAttempt();
             return false;
         }
-        return recordAndCheckConnection(ip);
+
+        recordAttempt();
+        // 1) 동일 IP + 동일 계정의 단시간 반복 재접속 플러드만 엄격히 제한
+        int accountAttempts = accountConnectionAttempts.get(key, k -> new AtomicInteger(0)).incrementAndGet();
+        if (accountAttempts > maxConnectionsPerWindow) {
+            blockIpNormalized(ip, "Rate Limit 초과");
+            return true;
+        }
+
+        // 2) 서로 다른 계정의 단체 동시 접속(PC방/학교/프록시/이벤트 오픈) 보호:
+        //    max*2 초과 시 IP 밴 없이 일시 거부만 수행하고, max*4 초과의 극단적 봇넷 폭주에서만 IP 하드 밴
+        int ipAttempts = connectionAttempts.get(ip, k -> new AtomicInteger(0)).incrementAndGet();
+        if (ipAttempts > maxConnectionsPerWindow * 4) {
+            blockIpNormalized(ip, "Rate Limit 초과");
+            return true;
+        }
+        if (ipAttempts > maxConnectionsPerWindow * 2) {
+            recordDeniedEvent();
+            return true;
+        }
+        return false;
     }
 
     public boolean recordAndCheckPing(String rawIp) {
@@ -312,8 +336,12 @@ public class SecurityManager {
         recentPings.put(ip, Boolean.TRUE);
 
         AtomicInteger counter = pingAttempts.get(ip, k -> new AtomicInteger(0));
-        if (counter.incrementAndGet() > maxPingsPerWindow) {
-            blockIpNormalized(ip, "핑 플러드");
+        int attempts = counter.incrementAndGet();
+        if (attempts > maxPingsPerWindow) {
+            // 단순 새로고침/단체 동시 핑은 핑 응답만 차단하고 로그인 IP 밴은 극단적 핑 DDoS(5배 초과)에만 적용
+            if (attempts > maxPingsPerWindow * 5) {
+                blockIpNormalized(ip, "핑 플러드");
+            }
             return true;
         }
         return false;
@@ -370,6 +398,7 @@ public class SecurityManager {
         String ip = IpUtils.normalize(rawIp);
         blockedIps.invalidate(ip);
         connectionAttempts.invalidate(ip);
+        accountConnectionAttempts.asMap().keySet().removeIf(k -> ip.equals(k.ip));
         pingAttempts.invalidate(ip);
         suspiciousNameCounter.invalidate(ip);
         if (firewallManager != null) firewallManager.executeUnblock(ip);
@@ -388,6 +417,7 @@ public class SecurityManager {
         boolean wasBlocked = isBlockedNormalized(ip);
         blockedIps.invalidate(ip);
         connectionAttempts.invalidate(ip);
+        accountConnectionAttempts.asMap().keySet().removeIf(k -> ip.equals(k.ip));
         pingAttempts.invalidate(ip);
         suspiciousNameCounter.invalidate(ip);
         captchaRetryGranted.invalidate(ip);
@@ -510,6 +540,7 @@ public class SecurityManager {
     public void resetStats() {
         lifetimeBlockedCount.reset();
         connectionAttempts.invalidateAll();
+        accountConnectionAttempts.invalidateAll();
         for (String ip : blockedIps.asMap().keySet()) {
             if (firewallManager != null) firewallManager.executeUnblock(ip);
         }

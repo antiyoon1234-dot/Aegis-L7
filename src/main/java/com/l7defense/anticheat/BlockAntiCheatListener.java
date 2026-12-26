@@ -161,8 +161,8 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
             DigSession session = state.activeDig;
             state.activeDig = null;
 
-            // 400ms 이상 소요되는 확실히 단단한 블록만 시간 검증 (고효율 도구/즉파 블록 오탐 방지)
-            if (expectedMinMs >= 400L) {
+            // 600ms 이상 소요되는 확실히 단단한 블록만 시간 검증 (고효율 도구/성급함/즉파 블록 오탐 방지)
+            if (expectedMinMs >= 600L) {
                 if (session != null
                         && session.worldName().equals(block.getWorld().getName())
                         && session.x() == block.getX()

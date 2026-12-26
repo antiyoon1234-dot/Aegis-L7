@@ -76,8 +76,10 @@ class ExtendedAntiCheatTest {
             doAnswer(inv -> { cancelled.set(inv.getArgument(0)); return null; }).when(event).setCancelled(anyBoolean());
 
             listener.onEntityDamageByEntity(event);
+            assertFalse(event.isCancelled(), "Single borderline crit should be buffered to prevent false positives");
+            listener.onEntityDamageByEntity(event);
 
-            assertTrue(event.isCancelled(), "Packet criticals should cancel attack");
+            assertTrue(event.isCancelled(), "Consecutive packet criticals should cancel attack");
             assertEquals(1, tracker.getViolationLevel(attacker.getUniqueId(), DefenseModule.ANTI_CRITICALS));
             listener.close();
             tracker.close();
@@ -110,8 +112,9 @@ class ExtendedAntiCheatTest {
                 return air;
             });
 
-            var tracker = new ViolationTracker(env.security, AntiCheatConfig.defaults());
-            var listener = new MovementAntiCheatListener(env.security, tracker);
+            var clock = new java.util.concurrent.atomic.AtomicLong(100_000L);
+            var tracker = new ViolationTracker(env.security, AntiCheatConfig.defaults(), clock::get);
+            var listener = new MovementAntiCheatListener(env.security, tracker, clock::get);
 
             // 1. Phase into solid stone wall at x=5
             Player phaser = env.player(UUID.randomUUID());
@@ -143,12 +146,14 @@ class ExtendedAntiCheatTest {
             assertEquals(0.0, elytraMove.getTo().getX(), 0.01);
             assertEquals(1, tracker.getViolationLevel(flyer.getUniqueId(), DefenseModule.ANTI_ELYTRA));
 
-            // 4. Anti-Velocity: receives 0.6 X knockback, moves 0.01 for 4 ticks
+            // 4. Anti-Velocity: receives 0.6 X knockback, moves 0.01 for 6 ticks after ping RTT
             Player kbPlayer = env.player(UUID.randomUUID());
             when(kbPlayer.getGameMode()).thenReturn(GameMode.SURVIVAL);
             when(kbPlayer.getWorld()).thenReturn(world);
             listener.onVelocity(new PlayerVelocityEvent(kbPlayer, new Vector(0.6, 0.3, 0.0)));
-            for (int i = 0; i < 4; i++) {
+            clock.addAndGet(100L);
+            for (int i = 0; i < 6; i++) {
+                clock.addAndGet(50L);
                 listener.onMove(new PlayerMoveEvent(kbPlayer, new Location(world, 0, 64, 0), new Location(world, 0.01, 64, 0)));
             }
             assertEquals(1, tracker.getViolationLevel(kbPlayer.getUniqueId(), DefenseModule.ANTI_VELOCITY));

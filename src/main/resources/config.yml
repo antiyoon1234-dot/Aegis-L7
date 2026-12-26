@@ -4,23 +4,23 @@
 
 # 접속 빈도 제한 (Rate Limiting)
 rate-limit:
-  max-connections: 20
+  max-connections: 50
   window-seconds: 30
 
 # 핑/MOTD 플러드 방어
 ping-flood:
-  max-pings: 15
+  max-pings: 40
   window-seconds: 10
 
 # IP 차단 설정
 blocking:
-  duration-minutes: 10
+  duration-minutes: 5
   max-cache-size: 50000
 
 # 공격 감지 설정
 attack-detection:
-  threshold: 10
-  denial-threshold: 50
+  threshold: 25
+  denial-threshold: 100
   evaluation-interval-seconds: 30
   window-seconds: 60
 
@@ -133,7 +133,7 @@ proxy:
 
 # ─── 동적 모듈 제어 및 처벌 수위 설정 (v1.6+) ───
 # 처벌 수위 옵션:
-#   NOTIFY : 강제 퇴장(Kick) 없이 플레이어에게 주의 경고 메시지 전송 및 관리자/콘솔 알림 (오탐 방지 기본 권장값)
+#   NOTIFY : 강제 퇴장(Kick) 없이 온라인 관리자 및 콘솔에만 경고 알림 전송 (당사자에게 미노출, 기본 권장값)
 #   KICK   : 1회성 강제 퇴장 처리 (블랙리스트 차단 X)
 #   BAN    : IP 블랙리스트 등재 및 차단
 dynamic-modules:
@@ -295,14 +295,14 @@ anti-cheat:
     # 핑 1ms당 추가 사거리 보정 (최대 300ms까지 적용)
     reach-ping-compensation-per-ms: 0.003
     # 허용 최대 시야각 편차 (도, 이 각도 밖의 타격은 KillAura 의심)
-    max-attack-angle-degrees: 95.0
+    max-attack-angle-degrees: 110.0
     # MultiAura 판정 시간창 (ms) 및 동시 타격 대상 수
     multi-aura-window-ms: 150
     multi-aura-max-targets: 3
 
   block:
-    # 바닐라 최소 채굴 시간 대비 허용 비율 (0.45 = 이론 최소 시간의 45% 미만이면 FastBreak)
-    fast-break-tolerance: 0.45
+    # 바닐라 최소 채굴 시간 대비 허용 비율 (0.35 = 이론 최소 시간의 35% 미만이면 FastBreak)
+    fast-break-tolerance: 0.35
     # 블록 파괴 최대 사거리 (블록)
     max-block-reach: 6.2
     # 초당 단단한 블록 최대 파괴 수 (초과 시 Nuker)

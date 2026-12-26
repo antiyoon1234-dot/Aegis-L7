@@ -15,6 +15,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityToggleGlideEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
@@ -117,6 +118,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         double pendingKbMag;
         double observedKbProgress;
         int pendingKbTicks;
+        long pendingKbStartMs;
         long pendingKbExpiresMs;
 
         void grantGrace(long now, long durationMs) {
@@ -205,14 +207,15 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                 Vector vel = event.getVelocity();
                 if (vel != null) {
                     double mag = Math.hypot(vel.getX(), vel.getZ());
-                    if (mag >= 0.25) {
+                    if (mag >= 0.35) {
                         state.pendingKbX = vel.getX();
                         state.pendingKbZ = vel.getZ();
                         state.pendingKbMag = mag;
                         state.observedKbProgress = 0.0;
                         state.pendingKbTicks = 0;
                         int ping = Math.min(300, Math.max(0, player.getPing()));
-                        state.pendingKbExpiresMs = now + 600L + (ping * 2L);
+                        state.pendingKbStartMs = now + Math.max(50L, ping);
+                        state.pendingKbExpiresMs = now + 1000L + (ping * 3L);
                     }
                 }
             }
@@ -284,6 +287,23 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         if (state == null) return;
         synchronized (state) {
             state.grantGrace(clock.getAsLong(), 2000L);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onBlockPlace(BlockPlaceEvent event) {
+        Player player = event.getPlayer();
+        MovementState state = getOnlineState(player);
+        if (state == null || event.getBlockPlaced() == null || player.getLocation() == null) return;
+        Location pLoc = player.getLocation();
+        Block placed = event.getBlockPlaced();
+        if (Math.abs(placed.getX() - pLoc.getBlockX()) <= 1
+                && Math.abs(placed.getZ() - pLoc.getBlockZ()) <= 1
+                && placed.getY() >= pLoc.getBlockY() - 2
+                && placed.getY() <= pLoc.getBlockY()) {
+            synchronized (state) {
+                state.grantGrace(clock.getAsLong(), 600L);
+            }
         }
     }
 
@@ -364,14 +384,16 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             EnvironmentInfo env = inspectEnvironment(to);
 
             if (env.hasSolidSupport) {
-                if (checkNoFall && !inGrace && !env.negatesFallDamage
+                if (env.directlyOnGround && checkNoFall && !inGrace && !env.negatesFallDamage
                         && !player.hasPotionEffect(PotionEffectType.SLOW_FALLING)
                         && !player.hasPotionEffect(PotionEffectType.LEVITATION)) {
                     checkNoFallHack(player, state, now);
                 }
                 state.airTicks = 0;
-                state.trackedFallDistance = 0.0;
-                state.maxObservedFallDistance = 0.0;
+                if (env.directlyOnGround) {
+                    state.trackedFallDistance = 0.0;
+                    state.maxObservedFallDistance = 0.0;
+                }
                 if (!env.inLiquid) {
                     state.lastSafePosition = SafePosition.from(to);
                 }
@@ -409,8 +431,9 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                 }
             }
 
-            // 4. Step / HighJump 체크
-            if (checkStep && dy > 0.65 && !env.onClimbable && !env.inLiquid) {
+            // 4. Step / HighJump 체크 (물/액체에서 육지로 나오는 경우 제외)
+            if (checkStep && dy > 0.65 && !env.onClimbable && !env.inLiquid
+                    && !isLiquidAt(from)) {
                 if (checkStepHack(event, player, state, env, dy)) {
                     state.lastDeltaY = dy;
                     return;
@@ -462,9 +485,13 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         if (projected > state.observedKbProgress) {
             state.observedKbProgress = projected;
         }
+        // 클라이언트 핑(RTT) 경과 전 이동 패킷은 넉백 수신 이전 패킷이므로 카운트하지 않음
+        if (now < state.pendingKbStartMs) {
+            return;
+        }
         state.pendingKbTicks++;
 
-        if (state.pendingKbTicks >= 4) {
+        if (state.pendingKbTicks >= 6) {
             double minExpected = state.pendingKbMag * config.getVelocityMinRatio();
             if (state.observedKbProgress < minExpected && !isWallInDirection(from, dirX, dirZ)) {
                 String reason = String.format(Locale.ROOT, "안티 넉백(Velocity) 감지 (실제 밀림: %.3f < 최소 기대: %.3f)",
@@ -612,12 +639,12 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
     private void checkNoFallHack(Player player, MovementState state, long now) {
         double tracked = state.trackedFallDistance;
-        if (tracked < 5.0) return;
+        if (tracked < 6.0) return;
 
         // 실제 낙하 데미지를 방금 받았거나 낙하 도중 서버가 정상적인 fallDistance를 관측했다면 오탐 방지
-        if ((now - state.lastFallDamageMs) <= 500L) return;
+        if ((now - state.lastFallDamageMs) <= 600L) return;
         double observed = Math.max(state.maxObservedFallDistance, player.getFallDistance());
-        if (observed < tracked * 0.4 && observed < 1.5) {
+        if (observed < tracked * 0.35 && observed < 1.0) {
             int featherLevel = getBootsEnchantLevel(player, Enchantment.PROTECTION_FALL);
             double expectedDamage = calculateExpectedFallDamage(tracked, featherLevel);
             if (config.isCancelActions() && expectedDamage > 0.0) {
@@ -771,6 +798,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
     static final class EnvironmentInfo {
         boolean hasSolidSupport;
+        boolean directlyOnGround;
         boolean inLiquid;
         boolean onLiquidSurface;
         boolean onClimbable;
@@ -781,6 +809,16 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         boolean negatesFallDamage;
     }
 
+    private static boolean isLiquidAt(Location loc) {
+        if (loc == null || loc.getWorld() == null) return false;
+        World world = loc.getWorld();
+        int bx = loc.getBlockX(), by = loc.getBlockY(), bz = loc.getBlockZ();
+        if (!isChunkSafe(world, bx, bz)) return false;
+        Block feet = world.getBlockAt(bx, by, bz);
+        Block below = world.getBlockAt(bx, by - 1, bz);
+        return (feet != null && isWaterOrLiquid(feet)) || (below != null && isWaterOrLiquid(below));
+    }
+
     private EnvironmentInfo inspectEnvironment(Location loc) {
         EnvironmentInfo info = new EnvironmentInfo();
         World world = loc.getWorld();
@@ -789,6 +827,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         int bx = loc.getBlockX();
         int by = loc.getBlockY();
         int bz = loc.getBlockZ();
+        double yFrac = loc.getY() - Math.floor(loc.getY());
 
         boolean liquidBelow = false;
         boolean liquidAtFeet = false;
@@ -812,6 +851,9 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                         || isPartialGroundSupport(feetType)
                         || belowType == Material.LILY_PAD || feetType == Material.LILY_PAD) {
                     info.hasSolidSupport = true;
+                    if (dx == 0 && dz == 0 && yFrac < 0.25) {
+                        info.directlyOnGround = true;
+                    }
                 } else {
                     // 울타리/담장/울타리 문은 높이가 1.5블록이므로 by-2 지지 여부도 함께 검사 (울타리 위 Fly 오탐 방지)
                     Block twoBelow = world.getBlockAt(x, by - 2, z);

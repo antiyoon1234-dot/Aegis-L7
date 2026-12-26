@@ -111,8 +111,8 @@ public final class AntiCheatConfig {
                 true, 60, 5000L,
                 22, 8, 0.95, 12, 30,
                 1.05, 3.2, 0.08,
-                3.85, 0.003, 95.0, 150L, 3,
-                0.45, 6.2, 22, 10.0f, 14,
+                3.85, 0.003, 110.0, 150L, 3,
+                0.35, 6.2, 22, 10.0f, 14,
                 800L, 450L, 6,
                 thresholds
         );
@@ -140,10 +140,10 @@ public final class AntiCheatConfig {
                 config.getDouble("anti-cheat.movement.velocity-min-ratio", 0.08),
                 config.getDouble("anti-cheat.combat.max-reach", 3.85),
                 config.getDouble("anti-cheat.combat.reach-ping-compensation-per-ms", 0.003),
-                config.getDouble("anti-cheat.combat.max-attack-angle-degrees", 95.0),
+                config.getDouble("anti-cheat.combat.max-attack-angle-degrees", 110.0),
                 config.getLong("anti-cheat.combat.multi-aura-window-ms", 150L),
                 config.getInt("anti-cheat.combat.multi-aura-max-targets", 3),
-                config.getDouble("anti-cheat.block.fast-break-tolerance", 0.45),
+                config.getDouble("anti-cheat.block.fast-break-tolerance", 0.35),
                 config.getDouble("anti-cheat.block.max-block-reach", 6.2),
                 config.getInt("anti-cheat.block.max-hard-breaks-per-sec", 22),
                 (float) config.getDouble("anti-cheat.block.scaffold-max-pitch", 10.0),

@@ -136,14 +136,14 @@ public record L7Config(
     public static L7Config load(FileConfiguration config) {
         validate(config);
         return new L7Config(
-                config.getInt("rate-limit.max-connections", 20),
+                config.getInt("rate-limit.max-connections", 50),
                 config.getInt("rate-limit.window-seconds", 30),
-                config.getInt("ping-flood.max-pings", 15),
+                config.getInt("ping-flood.max-pings", 40),
                 config.getInt("ping-flood.window-seconds", 10),
-                config.getInt("blocking.duration-minutes", 10),
+                config.getInt("blocking.duration-minutes", 5),
                 config.getInt("blocking.max-cache-size", 50000),
-                config.getInt("attack-detection.threshold", 10),
-                config.getInt("attack-detection.denial-threshold", 50),
+                config.getInt("attack-detection.threshold", 25),
+                config.getInt("attack-detection.denial-threshold", 100),
                 config.getInt("attack-detection.evaluation-interval-seconds", 30),
                 config.getInt("attack-detection.window-seconds", 60),
                 config.getInt("bot-filter.suspicious-threshold", 3),

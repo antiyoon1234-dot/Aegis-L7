@@ -44,7 +44,9 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
     private final LongSupplier clock;
 
     private record AttackRecord(long timestampMs, UUID targetId) {}
+    private record CritBuffer(int count, long lastMs) {}
     private final Map<UUID, Deque<AttackRecord>> recentAttacks = new ConcurrentHashMap<>();
+    private final Map<UUID, CritBuffer> critBuffers = new ConcurrentHashMap<>();
 
     public CombatAntiCheatListener(SecurityManager securityManager, ViolationTracker violationTracker) {
         this(securityManager, violationTracker, System::currentTimeMillis);
@@ -106,20 +108,22 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
             }
         }
 
-        // 2. Packet Criticals 검사
+        // 2. Packet Criticals 검사 (단발성 정상 점프 착지 오탐 방지를 위해 3초 내 2회 연속 감지 시 위반 처리)
         if (checkCrits && isSuspiciousPacketCritical(attacker)) {
-            if (config.isCancelActions()) {
-                event.setCancelled(true);
+            if (incrementCritBuffer(attacker.getUniqueId(), clock.getAsLong()) >= 2) {
+                if (config.isCancelActions()) {
+                    event.setCancelled(true);
+                }
+                String reason = String.format(Locale.ROOT, "크리티컬 핵(Packet Criticals) 감지 (fallDist=%.4f, 지면 밀착)",
+                        attacker.getFallDistance());
+                violationTracker.recordViolation(attacker, DefenseModule.ANTI_CRITICALS, 1, reason);
+                return;
             }
-            String reason = String.format(Locale.ROOT, "크리티컬 핵(Packet Criticals) 감지 (fallDist=%.4f, 지면 밀착)",
-                    attacker.getFallDistance());
-            violationTracker.recordViolation(attacker, DefenseModule.ANTI_CRITICALS, 1, reason);
-            return;
         }
 
         // 3. KillAura 검사 (시야각 / 벽 타격 / MultiAura)
         if (checkAura) {
-            if (distance > 1.8) {
+            if (distance > 2.2) {
                 double angleDeg = angleBetweenDegrees(eye.getDirection(), closestPoint.clone().subtract(eyeVec));
                 if (angleDeg > config.getMaxAttackAngleDegrees()) {
                     if (config.isCancelActions()) {
@@ -132,7 +136,7 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
                 }
             }
 
-            if (distance > 2.0 && isBlockedByOccludingWall(eye, box)) {
+            if (distance > 2.4 && isBlockedByOccludingWall(eye, box)) {
                 if (config.isCancelActions()) {
                     event.setCancelled(true);
                 }
@@ -266,15 +270,27 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
         return Math.toDegrees(Math.acos(dot));
     }
 
+    private int incrementCritBuffer(UUID attackerId, long nowMs) {
+        CritBuffer updated = critBuffers.compute(attackerId, (id, prev) -> {
+            if (prev == null || (nowMs - prev.lastMs()) > 3000L) {
+                return new CritBuffer(1, nowMs);
+            }
+            return new CritBuffer(prev.count() + 1, nowMs);
+        });
+        return updated.count();
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         if (event.getPlayer() != null) {
             recentAttacks.remove(event.getPlayer().getUniqueId());
+            critBuffers.remove(event.getPlayer().getUniqueId());
         }
     }
 
     @Override
     public void close() {
         recentAttacks.clear();
+        critBuffers.clear();
     }
 }

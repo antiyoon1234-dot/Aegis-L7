@@ -53,6 +53,8 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
         int consecutiveMoveTicks;
         long lastHorizMoveMs;
         long invMoveGraceUntilMs;
+        int sprintingClickCount;
+        long lastSprintingClickMs;
     }
 
     private final Map<UUID, ActionState> states = new ConcurrentHashMap<>();
@@ -321,13 +323,27 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
         if (state == null) return;
 
         long now = clock.getAsLong();
-        boolean suspicious;
+        boolean suspicious = false;
         synchronized (state) {
             if (now < state.invMoveGraceUntilMs) return;
-            suspicious = state.lastHorizMoveMs > 0
+            boolean movingWhileClick = state.lastHorizMoveMs > 0
                     && (now - state.lastHorizMoveMs) <= 150L
-                    && state.consecutiveMoveTicks >= 3
+                    && state.consecutiveMoveTicks >= 4
                     && player.isSprinting();
+            if (movingWhileClick) {
+                if ((now - state.lastSprintingClickMs) > 2000L) {
+                    state.sprintingClickCount = 1;
+                } else {
+                    state.sprintingClickCount++;
+                }
+                state.lastSprintingClickMs = now;
+                if (state.sprintingClickCount >= 3) {
+                    suspicious = true;
+                    state.sprintingClickCount = 0;
+                }
+            } else {
+                state.sprintingClickCount = 0;
+            }
         }
 
         if (suspicious) {

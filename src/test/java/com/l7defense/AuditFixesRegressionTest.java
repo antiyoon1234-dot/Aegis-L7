@@ -273,7 +273,7 @@ class AuditFixesRegressionTest {
     void l7ConfigValidatesRangesAndRejectsInvalidValues() {
         var valid = new org.bukkit.configuration.file.YamlConfiguration();
         L7Config loaded = L7Config.load(valid);
-        assertEquals(20, loaded.maxConnections());
+        assertEquals(50, loaded.maxConnections());
         assertEquals(6379, loaded.redisPort());
 
         var badPort = new org.bukkit.configuration.file.YamlConfiguration();
@@ -324,6 +324,44 @@ class AuditFixesRegressionTest {
 
             actionListener.close();
             tracker.close();
+        }
+    }
+
+    @Test
+    void notifyAlertsGoOnlyToAdminsAndGroupJoinsDoNotBanIp() throws Exception {
+        try (var env = new TestServer()) {
+            when(env.modules.isEnabled(any())).thenReturn(true);
+            when(env.modules.getPenalty(any())).thenReturn(PenaltyAction.NOTIFY);
+
+            Player suspect = env.player(UUID.randomUUID());
+            when(suspect.getName()).thenReturn("NormalUser");
+            when(suspect.isOp()).thenReturn(false);
+            when(suspect.hasPermission("l7defense.admin")).thenReturn(false);
+            when(suspect.hasPermission("l7defense.alerts")).thenReturn(false);
+
+            Player admin = env.player(UUID.randomUUID());
+            when(admin.getName()).thenReturn("AdminUser");
+            when(admin.isOp()).thenReturn(true);
+
+            env.security.handleViolation(suspect, DefenseModule.ANTI_FLY, "테스트 경고");
+
+            verify(suspect, never()).sendMessage(any(net.kyori.adventure.text.Component.class));
+            verify(admin, atLeastOnce()).sendMessage(any(net.kyori.adventure.text.Component.class));
+
+            // Group join from shared IP (e.g. PC cafe / school / proxy): 30 distinct players must not trigger IP ban
+            var sec = new SecurityManager(20, 30, 15, 10, 5, 1000, 25, 100, 60, 3, 3, 15);
+            String sharedIp = "203.0.113.10";
+            for (int i = 0; i < 30; i++) {
+                assertFalse(sec.recordAndCheckConnection(sharedIp, UUID.randomUUID()),
+                        "Distinct player #" + i + " in group join should be allowed");
+            }
+            assertFalse(sec.isBlocked(sharedIp), "Group join must not hard-ban shared IP");
+
+            // Moderate ping burst above window limit should throttle pings without hard-banning login IP
+            for (int i = 0; i < 20; i++) {
+                sec.recordAndCheckPing(sharedIp);
+            }
+            assertFalse(sec.isBlocked(sharedIp), "Moderate ping burst must not hard-ban IP");
         }
     }
 }

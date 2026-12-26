@@ -84,8 +84,8 @@ class CombatAntiCheatTest {
             Entity behindTarget = mock(Entity.class);
             when(behindTarget.getUniqueId()).thenReturn(UUID.randomUUID());
             when(behindTarget.getWorld()).thenReturn(world);
-            // Target is at +X (behind attacker)
-            when(behindTarget.getBoundingBox()).thenReturn(new BoundingBox(2.2, 64.0, -0.3, 2.8, 65.8, 0.3));
+            // Target is at +X (behind attacker, > 2.2m distance)
+            when(behindTarget.getBoundingBox()).thenReturn(new BoundingBox(2.6, 64.0, -0.3, 3.2, 65.8, 0.3));
 
             var tracker = new ViolationTracker(env.security, AntiCheatConfig.defaults());
             var listener = new CombatAntiCheatListener(env.security, tracker);
