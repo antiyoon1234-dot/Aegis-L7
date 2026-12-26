@@ -33,6 +33,7 @@ public final class ViolationTracker implements Listener, AutoCloseable {
     private final AntiCheatConfig config;
     private final LongSupplier clock;
     private final long decayMs;
+    private volatile ServerHealthGuard healthGuard;
 
     // UUID -> (DefenseModule -> VlEntry), 메모리 상한 및 자동 만료 보장
     private final Cache<UUID, Map<DefenseModule, VlEntry>> violations;
@@ -146,6 +147,19 @@ public final class ViolationTracker implements Listener, AutoCloseable {
 
     public AntiCheatConfig getConfig() {
         return config;
+    }
+
+    public void setHealthGuard(ServerHealthGuard healthGuard) {
+        this.healthGuard = healthGuard;
+    }
+
+    public ServerHealthGuard getHealthGuard() {
+        return healthGuard;
+    }
+
+    public boolean isServerLagging() {
+        ServerHealthGuard guard = this.healthGuard;
+        return guard != null && guard.isServerLagging(config.getMinTps());
     }
 
     @Override

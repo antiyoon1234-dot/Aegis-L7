@@ -19,43 +19,29 @@ public final class NameEntropyChecker {
     private static final Pattern BASIC_BOT_PATTERN = Pattern.compile(
             "^(?:Bot|Slave|Attack)\\d{2,}|^(?:Player|User|Test|Guest)\\d{5,}", Pattern.CASE_INSENSITIVE);
 
-    // 알트 계정 제너레이터(Alt Generator) 사전 조합형 검사 (v1.6)
-    // 예: AppleTree199, DarkKnight12 등 대문자 2개 + 끝 숫자 조합
-    private static final Pattern ALT_GENERATOR_PATTERN = Pattern.compile(
-            "^[A-Z][a-z]+[A-Z][a-z]+\\d{2,4}$");
-
     /**
      * 닉네임이 알고리즘으로 자동 생성된 봇 패턴인지 검사합니다.
      */
     public static boolean isRandomBotName(String name) {
         if (name == null || name.length() < 3 || name.length() > 16) return true;
-        
+
         // 1. 기본 정규식 검사
         if (BASIC_BOT_PATTERN.matcher(name).find()) return true;
-        
-        // 2. 알트 계정 제너레이터(Alt Generator) 사전 조합형 검사 (v1.6)
-        if (isAltGeneratorPattern(name)) return true;
 
-        // 3. 섀넌 엔트로피 검사 (소문자 정규화 후 문자열 복잡도/무작위성 측정)
-        // 대소문자 혼용 정상 닉네임(예: MinecraftPro, PlayerKnight) 오탐을 방지하기 위해 소문자 기준 3.75 초과만 감지
-        if (name.length() >= 8) {
+        // 2. 섀넌 엔트로피 검사 (소문자 정규화 후 문자열 복잡도/무작위성 측정)
+        // 정상 CamelCase/영문+숫자 닉네임(BlueSky99, KimMinSu05 등) 오탐 방지를 위해 길이 10 이상 & 3.95 초과만 감지
+        if (name.length() >= 10) {
             double entropy = calculateShannonEntropy(name.toLowerCase(Locale.ROOT));
-            if (entropy > 3.75) return true;
+            if (entropy > 3.95) return true;
         }
 
-        // 4. 자음 연속 규칙 (연속된 자음이 너무 많으면 키보드 난타/랜덤 문자열)
-        if (getMaxConsecutiveConsonants(name) >= 5) return true;
+        // 3. 자음 연속 규칙 (연속된 자음 7개 이상일 때만 키보드 난타/랜덤 문자열로 판정)
+        if (getMaxConsecutiveConsonants(name) >= 7) return true;
 
-        // 5. 문자와 숫자가 번갈아 나오는 횟수 (지나친 혼합 방지)
+        // 4. 문자와 숫자가 번갈아 나오는 횟수 (지나친 혼합 방지)
         if (getDigitLetterTransitions(name) >= 5) return true;
 
         return false;
-    }
-
-    private static boolean isAltGeneratorPattern(String name) {
-        // [대문자로 시작하는 단어 2개] + [숫자 2~4개] 패턴 감지
-        // 예: BlueSky99, RedDragon2023
-        return ALT_GENERATOR_PATTERN.matcher(name).matches();
     }
 
     private static double calculateShannonEntropy(String s) {

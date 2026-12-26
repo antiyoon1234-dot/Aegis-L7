@@ -110,6 +110,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
         long lastFallDamageMs;
         long graceUntilMs;
         long fireworkGraceUntilMs;
+        long iceGraceUntilMs;
         final Deque<Long> moveTimestamps = new ArrayDeque<>();
 
         // Velocity(Anti-KB) 추적
@@ -146,6 +147,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
     private boolean isBasicExempt(Player player) {
         if (player == null || !player.isOnline()) return true;
         if (player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return true;
+        if (config.isExemptBedrock() && ServerHealthGuard.isBedrockPlayer(player)) return true;
         GameMode gm = player.getGameMode();
         if (gm == GameMode.CREATIVE || gm == GameMode.SPECTATOR) return true;
         return player.isDead() || player.isSleeping() || player.isInsideVehicle()
@@ -336,6 +338,19 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             double dz = to.getZ() - from.getZ();
             double horizDist = Math.hypot(dx, dz);
 
+            // 서버 랙(TPS 저하 / 틱 스파이크 직후) 시 시간·속도 민감 체크 일시 유예 및 버퍼 초기화
+            if (violationTracker.isServerLagging()) {
+                state.airTicks = 0;
+                state.speedBuffer = 0;
+                state.jesusTicks = 0;
+                state.elytraAscendTicks = 0;
+                state.moveTimestamps.clear();
+                state.clearPendingKb();
+                state.lastMoveTimeMs = now;
+                state.lastDeltaY = dy;
+                return;
+            }
+
             // 0. ElytraFly 체크
             if (player.isGliding()) {
                 long elapsedMs = state.lastMoveTimeMs > 0 ? Math.max(1L, now - state.lastMoveTimeMs) : 50L;
@@ -382,6 +397,9 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             }
 
             EnvironmentInfo env = inspectEnvironment(to);
+            if (env.onIce) {
+                state.iceGraceUntilMs = now + 1200L;
+            }
 
             if (env.hasSolidSupport) {
                 if (env.directlyOnGround && checkNoFall && !inGrace && !env.negatesFallDamage
@@ -458,7 +476,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
             // 7. Speed 체크
             if (checkSpeed && horizDist > 0.30) {
-                checkSpeedHack(event, player, state, env, horizDist, elapsedMs);
+                checkSpeedHack(event, player, state, env, horizDist, elapsedMs, now);
             }
 
             state.lastDeltaY = dy;
@@ -573,7 +591,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
             return;
         }
 
-        if (dy > 0.35 && pitch > -10.0f) {
+        if (dy > 0.35 && pitch > 0.0f) {
             state.elytraAscendTicks++;
             if (state.elytraAscendTicks >= 6) {
                 if (config.isCancelActions()) {
@@ -684,7 +702,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
     }
 
     private void checkSpeedHack(PlayerMoveEvent event, Player player, MovementState state,
-                                EnvironmentInfo env, double horizDist, long elapsedMs) {
+                                EnvironmentInfo env, double horizDist, long elapsedMs, long now) {
         int speedAmp = getPotionAmplifier(player, PotionEffectType.SPEED);
         int soulSpeedLevel = getBootsEnchantLevel(player, Enchantment.SOUL_SPEED);
         int depthStriderLevel = getBootsEnchantLevel(player, Enchantment.DEPTH_STRIDER);
@@ -694,7 +712,7 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
                 config.getBaseMaxHorizontalSpeed(),
                 player.getWalkSpeed(),
                 speedAmp,
-                env.onIce,
+                env.onIce || now < state.iceGraceUntilMs,
                 env.onSoulBlock ? soulSpeedLevel : 0,
                 env.inLiquid ? depthStriderLevel : 0,
                 env.inLiquid && hasDolphin,
@@ -893,6 +911,21 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
         info.onLiquidSurface = liquidBelow && !liquidAtFeet;
 
+        // 보트나 셜커 위에 서 있을 때 Fly 오탐 방지 (Mock 환경 안전 가드 포함)
+        if (!info.hasSolidSupport && isChunkSafe(world, bx, bz)) {
+            try {
+                java.util.Collection<Entity> nearby = world.getNearbyEntities(loc, 1.2, 1.5, 1.2);
+                if (nearby != null) {
+                    for (Entity e : nearby) {
+                        if (e instanceof org.bukkit.entity.Boat || e instanceof org.bukkit.entity.Shulker) {
+                            info.hasSolidSupport = true;
+                            break;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
         if (isChunkSafe(world, bx, bz)) {
             Block aboveHead = world.getBlockAt(bx, by + 2, bz);
             if (aboveHead != null && aboveHead.getType().isSolid()) {
@@ -919,11 +952,24 @@ public final class MovementAntiCheatListener implements Listener, AutoCloseable 
 
     private static boolean isPartialGroundSupport(Material mat) {
         if (mat == null || mat.isAir()) return false;
-        if (mat == Material.SOUL_SAND || mat == Material.FARMLAND || mat == Material.DIRT_PATH
-                || mat == Material.SNOW || mat == Material.MUD) return true;
-        String name = mat.name();
-        return name.endsWith("_SLAB") || name.endsWith("_CARPET") || name.endsWith("_BED")
-                || name.endsWith("_STAIRS") || name.endsWith("_TRAPDOOR");
+        switch (mat) {
+            case SOUL_SAND, FARMLAND, DIRT_PATH, SNOW, MUD,
+                 CHEST, TRAPPED_CHEST, ENDER_CHEST, ENCHANTING_TABLE,
+                 ANVIL, CHIPPED_ANVIL, DAMAGED_ANVIL, BREWING_STAND,
+                 FLOWER_POT, END_PORTAL_FRAME, BELL, CAMPFIRE, SOUL_CAMPFIRE,
+                 HOPPER, CAULDRON, WATER_CAULDRON, LAVA_CAULDRON, POWDER_SNOW_CAULDRON,
+                 BIG_DRIPLEAF, CAKE, IRON_BARS, SHULKER_BOX,
+                 DAYLIGHT_DETECTOR, LECTERN, STONECUTTER, COMPOSTER, CONDUIT, CHAIN -> {
+                return true;
+            }
+            default -> {
+                String name = mat.name();
+                return name.endsWith("_SLAB") || name.endsWith("_CARPET") || name.endsWith("_BED")
+                        || name.endsWith("_STAIRS") || name.endsWith("_TRAPDOOR")
+                        || name.endsWith("_PANE") || name.endsWith("_SHULKER_BOX")
+                        || name.endsWith("_HEAD") || name.endsWith("_SKULL");
+            }
+        }
     }
 
     private static boolean isTallSupport(Material mat) {

@@ -247,6 +247,10 @@ dynamic-modules:
 anti-cheat:
   # true: 핵 감지 시 즉시 행동 차단(위치 복귀/타격 취소/설치·채굴 취소/낙하 데미지 적용)
   cancel-actions: true
+  # 서버 TPS가 이 값 미만(또는 순간 틱 스파이크 직후 3초)이면 시간/속도 민감 체크 일시 유예
+  min-tps: 17.5
+  # true: Geyser/Floodgate 경유 Bedrock(BE) 유저는 물리 차이로 인한 오탐 방지를 위해 안티치트 면제
+  exempt-bedrock: true
   # 위반 점수(VL)가 자동 초기화(감쇠)되는 무위반 유지 시간 (초)
   vl-decay-seconds: 60
   # 동일 모듈 처벌/알림 재발동 쿨다운 (밀리초)

@@ -67,8 +67,18 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
     private boolean isExempt(Player player) {
         if (player == null || !player.isOnline()) return true;
         if (player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return true;
+        if (config.isExemptBedrock() && ServerHealthGuard.isBedrockPlayer(player)) return true;
         GameMode gm = player.getGameMode();
         return gm == GameMode.CREATIVE || gm == GameMode.SPECTATOR || player.isDead();
+    }
+
+    private static boolean isLargeOrIrregularEntity(Entity entity) {
+        return entity instanceof org.bukkit.entity.EnderDragon
+                || entity instanceof org.bukkit.entity.Giant
+                || entity instanceof org.bukkit.entity.Ghast
+                || entity instanceof org.bukkit.entity.Slime // MagmaCube extends Slime
+                || entity instanceof org.bukkit.entity.Ravager
+                || entity instanceof org.bukkit.entity.Wither;
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -90,7 +100,7 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
 
         BoundingBox box = target.getBoundingBox();
         Vector eyeVec = eye.toVector();
-        Vector closestPoint = closestPointOnBox(eyeVec, box, 0.1);
+        Vector closestPoint = closestPointOnBox(eyeVec, box, 0.25);
         double distance = eyeVec.distance(closestPoint);
 
         // 1. Reach 검사
@@ -123,7 +133,8 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
 
         // 3. KillAura 검사 (시야각 / 벽 타격 / MultiAura)
         if (checkAura) {
-            if (distance > 2.2) {
+            boolean largeEntity = isLargeOrIrregularEntity(target);
+            if (!largeEntity && distance > 2.2) {
                 double angleDeg = angleBetweenDegrees(eye.getDirection(), closestPoint.clone().subtract(eyeVec));
                 if (angleDeg > config.getMaxAttackAngleDegrees()) {
                     if (config.isCancelActions()) {
@@ -136,7 +147,7 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
                 }
             }
 
-            if (distance > 2.4 && isBlockedByOccludingWall(eye, box)) {
+            if (!largeEntity && distance > 2.4 && isBlockedByOccludingWall(eye, box)) {
                 if (config.isCancelActions()) {
                     event.setCancelled(true);
                 }
@@ -145,7 +156,8 @@ public final class CombatAntiCheatListener implements Listener, AutoCloseable {
                 return;
             }
 
-            if (checkMultiAura(attacker.getUniqueId(), target.getUniqueId(), clock.getAsLong())) {
+            if (!violationTracker.isServerLagging() && attacker.getPing() < 250
+                    && checkMultiAura(attacker.getUniqueId(), target.getUniqueId(), clock.getAsLong())) {
                 if (config.isCancelActions()) {
                     event.setCancelled(true);
                 }

@@ -74,6 +74,7 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
     private boolean isExempt(Player player) {
         if (player == null || !player.isOnline()) return true;
         if (player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return true;
+        if (config.isExemptBedrock() && ServerHealthGuard.isBedrockPlayer(player)) return true;
         GameMode gm = player.getGameMode();
         return gm == GameMode.CREATIVE || gm == GameMode.SPECTATOR || player.isDead();
     }
@@ -132,6 +133,18 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
             String reason = String.format(Locale.ROOT, "장거리 블록 파괴(Nuker/Reach) 감지 (거리: %.2fm > %.2fm)",
                     dist, config.getMaxBlockReach());
             violationTracker.recordViolation(player, DefenseModule.ANTI_FASTBREAK, 2, reason);
+            return;
+        }
+
+        // 서버 랙(TPS 저하 / 틱 스파이크) 시 시간/빈도 기반 FastBreak·Nuker 체크만 유예 (사거리 체크는 유지)
+        if (violationTracker.isServerLagging()) {
+            BlockActionState lagState = states.get(player.getUniqueId());
+            if (lagState != null) {
+                synchronized (lagState) {
+                    lagState.activeDig = null;
+                    lagState.hardBreaks.clear();
+                }
+            }
             return;
         }
 
@@ -252,8 +265,8 @@ public final class BlockAntiCheatListener implements Listener, AutoCloseable {
 
         if (!isUnderFeetArea) return;
 
-        // 2-C. 비은신 질주 초고속 브릿징
-        if (player.isSprinting() && !player.isSneaking()) {
+        // 2-C. 비은신 질주 초고속 브릿징 (서버 랙 시 유예)
+        if (player.isSprinting() && !player.isSneaking() && !violationTracker.isServerLagging()) {
             long now = clock.getAsLong();
             BlockActionState state = states.computeIfAbsent(player.getUniqueId(), k -> new BlockActionState());
             synchronized (state) {

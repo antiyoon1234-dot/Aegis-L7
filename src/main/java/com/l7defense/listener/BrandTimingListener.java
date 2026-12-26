@@ -33,7 +33,7 @@ public final class BrandTimingListener implements PluginMessageListener, AutoClo
         boolean isBrandEnabled = securityManager.getModuleManager() != null
                 ? securityManager.getModuleManager().isEnabled(com.l7defense.module.DefenseModule.BRAND) : enabled;
         if (!isBrandEnabled || !channel.equals("minecraft:brand")) return;
-        if (player.hasPermission("l7defense.admin")) return;
+        if (player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return;
 
         if (message.length == 0 || message.length > 256) {
             securityManager.challengeHeuristic(player, com.l7defense.module.DefenseModule.BRAND,

@@ -145,7 +145,8 @@ public class OffensiveDefenseListener implements Listener, AutoCloseable {
         if (event.getAction() != Action.LEFT_CLICK_AIR) return;
 
         Player player = event.getPlayer();
-        if (player == null || player.hasPermission("l7defense.admin")) return;
+        if (player == null || player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return;
+        if (com.l7defense.anticheat.ServerHealthGuard.isBedrockPlayer(player)) return;
         if (player.getGameMode() == org.bukkit.GameMode.CREATIVE || player.getGameMode() == org.bukkit.GameMode.SPECTATOR) return;
 
         UUID uuid = player.getUniqueId();

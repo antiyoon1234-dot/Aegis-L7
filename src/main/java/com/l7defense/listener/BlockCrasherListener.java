@@ -48,7 +48,7 @@ public class BlockCrasherListener implements Listener, AutoCloseable {
 
     private void handleBlockAction(Player player, Material blockType, org.bukkit.event.Cancellable event) {
         if (securityManager.getModuleManager() == null || !securityManager.getModuleManager().isEnabled(DefenseModule.LIGHT_CRASHER)) return;
-        if (player == null || player.hasPermission("l7defense.admin")) return;
+        if (player == null || player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return;
         if (player.getGameMode() == org.bukkit.GameMode.CREATIVE || player.getGameMode() == org.bukkit.GameMode.SPECTATOR) return;
 
         UUID uuid = player.getUniqueId();

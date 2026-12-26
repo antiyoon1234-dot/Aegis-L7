@@ -42,6 +42,8 @@ public final class AntiCheatConfig {
     private final long minFoodConsumeMs;
     private final long minFullBowDrawMs;
     private final int maxBowShotsPerSec;
+    private final double minTps;
+    private final boolean exemptBedrock;
 
     private final Map<DefenseModule, Integer> vlThresholds;
 
@@ -71,6 +73,42 @@ public final class AntiCheatConfig {
             long minFullBowDrawMs,
             int maxBowShotsPerSec,
             Map<DefenseModule, Integer> vlThresholds) {
+        this(cancelActions, vlDecaySeconds, penaltyCooldownMs,
+                maxAirTicks, maxAirAscendTicks, baseMaxHorizontalSpeed, jesusTicksThreshold,
+                maxMovePacketsPerSec, maxStepHeight, maxElytraHorizontalSpeed, velocityMinRatio,
+                maxReach, reachPingCompensationPerMs, maxAttackAngleDegrees, multiAuraWindowMs, multiAuraMaxTargets,
+                fastBreakTolerance, maxBlockReach, maxHardBreaksPerSec, scaffoldMaxPitch, scaffoldMaxBridgePerSec,
+                minFoodConsumeMs, minFullBowDrawMs, maxBowShotsPerSec, 17.5, true, vlThresholds);
+    }
+
+    public AntiCheatConfig(
+            boolean cancelActions,
+            int vlDecaySeconds,
+            long penaltyCooldownMs,
+            int maxAirTicks,
+            int maxAirAscendTicks,
+            double baseMaxHorizontalSpeed,
+            int jesusTicksThreshold,
+            int maxMovePacketsPerSec,
+            double maxStepHeight,
+            double maxElytraHorizontalSpeed,
+            double velocityMinRatio,
+            double maxReach,
+            double reachPingCompensationPerMs,
+            double maxAttackAngleDegrees,
+            long multiAuraWindowMs,
+            int multiAuraMaxTargets,
+            double fastBreakTolerance,
+            double maxBlockReach,
+            int maxHardBreaksPerSec,
+            float scaffoldMaxPitch,
+            int scaffoldMaxBridgePerSec,
+            long minFoodConsumeMs,
+            long minFullBowDrawMs,
+            int maxBowShotsPerSec,
+            double minTps,
+            boolean exemptBedrock,
+            Map<DefenseModule, Integer> vlThresholds) {
         this.cancelActions = cancelActions;
         this.vlDecaySeconds = Math.max(5, vlDecaySeconds);
         this.penaltyCooldownMs = Math.max(500L, penaltyCooldownMs);
@@ -95,6 +133,8 @@ public final class AntiCheatConfig {
         this.minFoodConsumeMs = Math.max(400L, minFoodConsumeMs);
         this.minFullBowDrawMs = Math.max(300L, minFullBowDrawMs);
         this.maxBowShotsPerSec = Math.max(3, maxBowShotsPerSec);
+        this.minTps = Math.max(1.0, Math.min(20.0, finiteOr(minTps, 17.5)));
+        this.exemptBedrock = exemptBedrock;
         this.vlThresholds = new EnumMap<>(DefenseModule.class);
         if (vlThresholds != null) {
             this.vlThresholds.putAll(vlThresholds);
@@ -151,6 +191,8 @@ public final class AntiCheatConfig {
                 config.getLong("anti-cheat.item-use.min-food-consume-ms", 800L),
                 config.getLong("anti-cheat.item-use.min-full-bow-draw-ms", 450L),
                 config.getInt("anti-cheat.item-use.max-bow-shots-per-sec", 6),
+                config.getDouble("anti-cheat.min-tps", 17.5),
+                config.getBoolean("anti-cheat.exempt-bedrock", true),
                 thresholds
         );
     }
@@ -200,6 +242,8 @@ public final class AntiCheatConfig {
     public long getMinFoodConsumeMs() { return minFoodConsumeMs; }
     public long getMinFullBowDrawMs() { return minFullBowDrawMs; }
     public int getMaxBowShotsPerSec() { return maxBowShotsPerSec; }
+    public double getMinTps() { return minTps; }
+    public boolean isExemptBedrock() { return exemptBedrock; }
 
     public int getVlThreshold(DefenseModule module) {
         return vlThresholds.getOrDefault(module, 5);

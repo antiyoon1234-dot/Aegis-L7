@@ -364,4 +364,97 @@ class AuditFixesRegressionTest {
             assertFalse(sec.isBlocked(sharedIp), "Moderate ping burst must not hard-ban IP");
         }
     }
+
+    @Test
+    void bedrockExemptAndLagGuardAndPartialBlockSupportWorkProperly() throws Exception {
+        try (var env = new TestServer()) {
+            when(env.modules.isEnabled(any())).thenReturn(true);
+            when(env.modules.getPenalty(any())).thenReturn(PenaltyAction.NOTIFY);
+
+            World world = mock(World.class);
+            Block air = mock(Block.class);
+            when(air.getType()).thenReturn(Material.AIR);
+            when(air.isLiquid()).thenReturn(false);
+            Block chest = mock(Block.class);
+            when(chest.getType()).thenReturn(Material.CHEST);
+            when(chest.isLiquid()).thenReturn(false);
+            Block enderChest = mock(Block.class);
+            when(enderChest.getType()).thenReturn(Material.ENDER_CHEST);
+            when(enderChest.isLiquid()).thenReturn(false);
+
+            // 1. Bedrock (Geyser/Floodgate) exemption by UUID v0 and '.' prefix
+            UUID bedrockUuid = new UUID(0L, 123456L); // version() == 0
+            assertEquals(0, bedrockUuid.version());
+            Player bedrockByUuid = env.player(bedrockUuid);
+            when(bedrockByUuid.getName()).thenReturn("SteveBE");
+            when(bedrockByUuid.getGameMode()).thenReturn(GameMode.SURVIVAL);
+            assertTrue(com.l7defense.anticheat.ServerHealthGuard.isBedrockPlayer(bedrockByUuid));
+
+            Player bedrockByName = env.player(UUID.randomUUID());
+            when(bedrockByName.getName()).thenReturn(".AlexBE");
+            when(bedrockByName.getGameMode()).thenReturn(GameMode.SURVIVAL);
+            assertTrue(com.l7defense.anticheat.ServerHealthGuard.isBedrockPlayer(bedrockByName));
+
+            when(world.getBlockAt(anyInt(), anyInt(), anyInt())).thenReturn(air);
+            AtomicLong now = new AtomicLong(100_000L);
+            double[] tps = { 20.0 };
+            var guard = new com.l7defense.anticheat.ServerHealthGuard(now::get, () -> tps[0]);
+            var tracker = new ViolationTracker(env.security, AntiCheatConfig.defaults(), now::get);
+            tracker.setHealthGuard(guard);
+            var moveListener = new MovementAntiCheatListener(env.security, tracker, now::get);
+
+            // Bedrock player hovering in air must not be flagged
+            for (int i = 0; i < 15; i++) {
+                now.addAndGet(50L);
+                moveListener.onMove(new PlayerMoveEvent(bedrockByUuid,
+                        new Location(world, 0, 80 + i * 0.2, 0),
+                        new Location(world, 0, 80.2 + i * 0.2, 0)));
+            }
+            assertEquals(0, tracker.getViolationLevel(bedrockUuid, DefenseModule.ANTI_FLY));
+
+            // 2. Low TPS & tick spike guard suppresses false positives
+            Player javaPlayer = env.player(UUID.randomUUID());
+            when(javaPlayer.getName()).thenReturn("JavaPlayer");
+            when(javaPlayer.getGameMode()).thenReturn(GameMode.SURVIVAL);
+            tps[0] = 15.0; // Below 17.5 threshold
+            assertTrue(guard.isServerLagging(17.5));
+            for (int i = 0; i < 15; i++) {
+                now.addAndGet(50L);
+                moveListener.onMove(new PlayerMoveEvent(javaPlayer,
+                        new Location(world, 0, 80 + i * 0.2, 0),
+                        new Location(world, 0, 80.2 + i * 0.2, 0)));
+            }
+            assertEquals(0, tracker.getViolationLevel(javaPlayer.getUniqueId(), DefenseModule.ANTI_FLY));
+
+            tps[0] = 20.0;
+            guard.recordLagSpike(3000L);
+            assertTrue(guard.isServerLagging(17.5));
+            now.addAndGet(3100L);
+            assertFalse(guard.isServerLagging(17.5));
+
+            // 3. Standing/walking across CHEST and ENDER_CHEST must not trigger Fly
+            when(world.getBlockAt(anyInt(), anyInt(), anyInt())).thenAnswer(inv -> {
+                int x = inv.getArgument(0);
+                int y = inv.getArgument(1);
+                if (y == 64) return (x % 2 == 0) ? chest : enderChest;
+                return air;
+            });
+            for (int i = 0; i < 30; i++) {
+                now.addAndGet(50L);
+                moveListener.onMove(new PlayerMoveEvent(javaPlayer,
+                        new Location(world, i * 0.2, 64.875, 0),
+                        new Location(world, (i + 1) * 0.2, 64.875, 0)));
+            }
+            assertEquals(0, tracker.getViolationLevel(javaPlayer.getUniqueId(), DefenseModule.ANTI_FLY));
+
+            // 4. NameEntropyChecker accepts legitimate names
+            assertFalse(com.l7defense.util.NameEntropyChecker.isRandomBotName("BlueSky99"));
+            assertFalse(com.l7defense.util.NameEntropyChecker.isRandomBotName("KimMinSu05"));
+            assertFalse(com.l7defense.util.NameEntropyChecker.isRandomBotName("Nightshade"));
+
+            moveListener.close();
+            tracker.close();
+            guard.close();
+        }
+    }
 }

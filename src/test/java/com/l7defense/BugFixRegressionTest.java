@@ -37,11 +37,14 @@ class BugFixRegressionTest {
     }
 
     @Test
-    @DisplayName("NameEntropyChecker: 봇 및 알트 패턴 탐지 검증")
+    @DisplayName("NameEntropyChecker: 봇 패턴 탐지 및 정상 CamelCase+숫자 오탐 방지 검증")
     void testNameEntropyBotDetection() {
         assertTrue(NameEntropyChecker.isRandomBotName("Bot12345"));
-        assertTrue(NameEntropyChecker.isRandomBotName("BlueSky99")); // Alt generator pattern
-        assertTrue(NameEntropyChecker.isRandomBotName("bcdefghjklmn")); // Consec consonants >= 5
+        assertTrue(NameEntropyChecker.isRandomBotName("Player99999"));
+        assertTrue(NameEntropyChecker.isRandomBotName("bcdfghjklmnp")); // Consec consonants >= 7
+        assertFalse(NameEntropyChecker.isRandomBotName("BlueSky99")); // Legitimate CamelCase + digits
+        assertFalse(NameEntropyChecker.isRandomBotName("KimMinSu05"));
+        assertFalse(NameEntropyChecker.isRandomBotName("Nightshade"));
     }
 
     @Test

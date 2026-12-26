@@ -78,6 +78,7 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
     private boolean isExempt(Player player) {
         if (player == null || !player.isOnline()) return true;
         if (player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return true;
+        if (config.isExemptBedrock() && ServerHealthGuard.isBedrockPlayer(player)) return true;
         GameMode gm = player.getGameMode();
         return gm == GameMode.CREATIVE || gm == GameMode.SPECTATOR || player.isDead();
     }
@@ -144,7 +145,7 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onConsume(PlayerItemConsumeEvent event) {
         Player player = event.getPlayer();
-        if (isExempt(player) || !isModuleEnabled(DefenseModule.ANTI_FASTUSE)) return;
+        if (isExempt(player) || !isModuleEnabled(DefenseModule.ANTI_FASTUSE) || violationTracker.isServerLagging()) return;
 
         ActionState state = states.get(player.getUniqueId());
         if (state == null) return;
@@ -175,7 +176,7 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onShootBow(EntityShootBowEvent event) {
         if (!(event.getEntity() instanceof Player player)) return;
-        if (isExempt(player) || !isModuleEnabled(DefenseModule.ANTI_FASTUSE)) return;
+        if (isExempt(player) || !isModuleEnabled(DefenseModule.ANTI_FASTUSE) || violationTracker.isServerLagging()) return;
 
         ItemStack bow = event.getBow();
         if (bow == null || bow.getType() != Material.BOW) return;
@@ -277,7 +278,7 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
 
         Player player = event.getPlayer();
         if (isExempt(player) || player.isInsideVehicle() || player.isGliding()) return;
-        if (!isModuleEnabled(DefenseModule.ANTI_INVMOVE)) return;
+        if (!isModuleEnabled(DefenseModule.ANTI_INVMOVE) || violationTracker.isServerLagging()) return;
 
         ActionState state = getOnlineState(player);
         if (state == null) return;
@@ -317,7 +318,7 @@ public final class PlayerActionAntiCheatListener implements Listener, AutoClosea
     public void onInventoryClick(InventoryClickEvent event) {
         if (!(event.getWhoClicked() instanceof Player player)) return;
         if (isExempt(player) || player.isInsideVehicle() || player.isGliding()) return;
-        if (!isModuleEnabled(DefenseModule.ANTI_INVMOVE)) return;
+        if (!isModuleEnabled(DefenseModule.ANTI_INVMOVE) || violationTracker.isServerLagging()) return;
 
         ActionState state = states.get(player.getUniqueId());
         if (state == null) return;

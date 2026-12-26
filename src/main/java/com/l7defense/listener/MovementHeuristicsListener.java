@@ -54,7 +54,7 @@ public final class MovementHeuristicsListener implements Listener, AutoCloseable
         if (event instanceof org.bukkit.event.player.PlayerTeleportEvent || event.getTo() == null) return;
 
         Player player = event.getPlayer();
-        if (player == null || player.hasPermission("l7defense.admin")) return;
+        if (player == null || player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return;
         if (player.isInsideVehicle() || player.isDead() || player.getGameMode() == GameMode.SPECTATOR) return;
 
         Long grace = graceUntil.getIfPresent(player.getUniqueId());

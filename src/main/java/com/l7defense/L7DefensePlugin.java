@@ -162,7 +162,8 @@ public final class L7DefensePlugin extends JavaPlugin {
         registerLifecycleListener(pm, new PacketSpamListener(securityManager, spamEn, cfg.packetSpamMaxActionsPerSec()));
         registerLifecycleListener(pm, new MovementHeuristicsListener(securityManager, moveEn));
         registerLifecycleListener(pm, new ChatAiListener(securityManager));
-        registerLifecycleListener(pm, new ExploitCrasherListener(securityManager));
+        ExploitCrasherListener exploitListener = new ExploitCrasherListener(securityManager);
+        registerLifecycleListener(pm, exploitListener);
         registerLifecycleListener(pm, new OffensiveDefenseListener(securityManager, this));
         registerLifecycleListener(pm, new BlockCrasherListener(securityManager));
 
@@ -183,7 +184,12 @@ public final class L7DefensePlugin extends JavaPlugin {
         registerLifecycleListener(pm, antiXrayListener);
 
         // 16-Check Anti-Cheat Subsystem
+        com.l7defense.anticheat.ServerHealthGuard healthGuard = new com.l7defense.anticheat.ServerHealthGuard();
+        healthGuard.start(this);
+        lifecycles.add(healthGuard);
+
         ViolationTracker tracker = new ViolationTracker(securityManager, cfg.antiCheat());
+        tracker.setHealthGuard(healthGuard);
         this.violationTracker = tracker;
         registerLifecycleListener(pm, tracker);
 
@@ -221,6 +227,7 @@ public final class L7DefensePlugin extends JavaPlugin {
         lifecycles.add(brandListener);
         ClientModDetectorListener wdlListener = new ClientModDetectorListener(securityManager);
         registerIncomingChannel("minecraft:brand", brandListener);
+        registerIncomingChannel("minecraft:register", exploitListener);
         registerIncomingChannel("wdl:init", wdlListener);
         registerIncomingChannel("wdl:control", wdlListener);
         registerIncomingChannel("worlddownloader:init", wdlListener);

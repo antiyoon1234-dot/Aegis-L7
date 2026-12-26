@@ -45,7 +45,7 @@ public final class PacketSpamListener implements Listener, AutoCloseable {
     private boolean checkSpam(Player player) {
         if (player == null) return false;
         boolean isSpamEnabled = securityManager.getModuleManager() != null ? securityManager.getModuleManager().isEnabled(com.l7defense.module.DefenseModule.PACKET_SPAM) : enabled;
-        if (!isSpamEnabled || player.hasPermission("l7defense.admin")) return false;
+        if (!isSpamEnabled || player.hasPermission("l7defense.admin") || player.hasPermission("l7defense.bypass.anticheat")) return false;
 
         AtomicInteger count = actionCache.get(player.getUniqueId(), k -> new AtomicInteger(0));
         if (count != null) {
